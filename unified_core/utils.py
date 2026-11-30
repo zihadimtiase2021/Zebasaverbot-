@@ -12,9 +12,13 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 # never re-processes its own notifications (prevents infinite loops).
 NOTIFY_MARK = "\u2063"
 
+# xHamster and its mirrors (xhamster2.com, xhamster.one, xhamster.desi, xhms.pro, ...), the same hosts yt-dlp's
+# extractor accepts. "xhamsterlive.com" (the cam site) deliberately does not match.
+_XHAMSTER = r"xhamster\d*\.(?:com|one|desi)|xhms\.pro|xhday\.com|xhvid\.com"
 _DOMAINS = (
     r"t\.me|telegram\.me|instagram\.com|twitter\.com|x\.com|youtube\.com|youtu\.be|"
-    r"tiktok\.com|facebook\.com|fb\.watch|pinterest\.com|pin\.it|threads\.net|threads\.com"
+    r"tiktok\.com|facebook\.com|fb\.watch|pinterest\.com|pin\.it|threads\.net|threads\.com|"
+    + _XHAMSTER
 )
 URL_REGEX = re.compile(r"https?://(?:[a-z0-9-]+\.)*(?:" + _DOMAINS + r")/\S*", re.IGNORECASE)
 _TRAIL = ".,;:!?)]}>'\"»"
@@ -29,6 +33,7 @@ _PLATFORMS = (
     ("pinterest.com", "pinterest"), ("pin.it", "pinterest"),
     ("threads.net", "threads"), ("threads.com", "threads"),
 )
+_XHAMSTER_HOST = re.compile(r"(?:^|\.)(?:" + _XHAMSTER + r")$", re.IGNORECASE)
 _TRACKING = {
     "igsh", "igshid", "si", "fbclid", "feature", "ref", "ref_src", "ref_url",
     "mibextid", "share_id", "gclid", "s", "t",
@@ -148,6 +153,8 @@ def normalize_url(url: str) -> str:
 
 def platform_of(url: str) -> str:
     host = (urlsplit(url).hostname or "").lower()
+    if _XHAMSTER_HOST.search(host):
+        return "xhamster"
     for domain, name in _PLATFORMS:
         if host == domain or host.endswith("." + domain):
             return name

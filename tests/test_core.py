@@ -39,6 +39,30 @@ def test_platform_of():
     assert platform_of("https://example.org/x") == "generic"
 
 
+def test_xhamster_links_are_accepted():
+    urls = [
+        "https://xhamster.com/videos/some-title-xhAbC123",
+        "https://m.xhamster.com/videos/some-title-12345678",
+        "https://de.xhamster2.com/videos/titel-xhAbC123",
+        "https://xhamster.desi/videos/some-title-xhAbC123",
+        "https://xhamster.one/videos/some-title-xhAbC123",
+        "https://xhamster.com/xembed.php?video=xhAbC123",
+    ]
+    for u in urls:
+        assert extract_urls(u) == [u], u
+        assert platform_of(u) == "xhamster", u
+    # a mobile / www copy of the same link is one job, not two
+    assert normalize_url(urls[0]) == normalize_url("https://www.xhamster.com/videos/some-title-xhAbC123")
+
+
+def test_xhamster_regex_rejects_lookalikes():
+    assert extract_urls("https://xhamster.com.evil.org/videos/a") == []
+    assert extract_urls("https://notxhamster.com/videos/a") == []
+    assert extract_urls("https://xhamster.com@evil.com/videos/a") == []
+    assert extract_urls("https://xhamsterlive.com/a") == []
+    assert platform_of("https://xhamster.com.evil.org/videos/a") == "generic"
+
+
 def test_clip_escaped_respects_limit():
     s = "a<b>&" * 500
     out = clip_escaped(s, 100)
