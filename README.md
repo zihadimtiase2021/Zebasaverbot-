@@ -259,6 +259,7 @@ route chats) are asked in chat: tap the button, then send the value. Send a `.tt
 ### Rotate, ban list, albums
 * Watermark rotation: menu **💧 Watermark → 📏 Size / rotate**, or `.wm rotate 30` (-180..180, also works on videos).
 * Forward ban list: menu **🔁 Forward → 🚫 Ban words**, or `.fwd ban word, https://spam.com, @name` · `.fwd bans` · `.fwd unban n|word|all`.
+* Forward **replace rules** (text is replaced **before** it is forwarded, then the ban words are cut): menu **🔁 Forward → 🔁 Replace rules**, or `.fwd rep @old => @new` (one rule per line; nothing after the arrow = remove it) · `.fwd reps` · `.fwd reps on|off` · `.fwd unrep n|word|all`. Each route can also have its own rules (route settings → 🔁 Replace rules), combined with the global ones or *only this route's*. Rule syntax and matching are the same as 🔎 Find & replace.
   Banned words / links / @names are cut out of every copied caption or text; the rest keeps its formatting. A hidden link whose address
   is banned is removed with its text. Default list: `FWD_BAN` in the environment (comma separated).
 * Albums (grouped posts) are supported everywhere: forwarded albums, `.dl` links with several media, and albums sent to the bot / Saved

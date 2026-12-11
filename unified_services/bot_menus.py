@@ -217,6 +217,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
         return txt, who_row + rows + extra + [
             [B("➕ Add route", b"m:fa"), B("🗑 Bulk delete", b"m:bdl")],
             [B(f"🔗 Remove links: {ON(fw.strip_links)}", b"m:fk"), B(f"🚫 Ban words ({len(fw.bans)})", b"m:bn")],
+            [B(f"🔁 Replace rules ({len(getattr(fw, 'replaces', []))})", b"m:rp")],
             MAIN]
 
     def s_progress():
@@ -289,6 +290,23 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             txt += "\n\n" + ui.hint("Nothing banned yet.")
         return txt, rows[:40] + [[B("➕ Add words / links", b"m:ask:BAN")], ui.nav_row(b"m:fw")]
 
+    def s_replaces():
+        fw = fwd()
+        rules = getattr(fw, "replaces", [])
+        rows = [[B(f"{x['old'][:14]} ➜ {(x['new'] or '∅')[:14]}", b"m:noop"), B("🗑", f"m:rpd:{i}".encode())]
+                for i, x in enumerate(rules)]
+        on = getattr(fw, "replace_on", True)
+        txt = (ui.head("🔁", "Replace rules") + "\n"
+               + ui.hint("Every forwarded text / caption is changed with these rules BEFORE it is sent "
+                         "(bold / links stay). Rules run top to bottom. ∅ = the word is removed."))
+        if not rules:
+            txt += "\n\n" + ui.hint("No replace rules yet.")
+        rows = rows[:40] + [[B("➕ Add rules", b"m:ask:RREP")],
+                            [B(f"🔁 Global rules: {ON(on)}", b"m:rpt")]]
+        if rules:
+            rows.append([B("🧹 Clear all", b"m:rpc")])
+        return txt, rows + [ui.nav_row(b"m:fw")]
+
     # ------------------------------------------------------------------ route settings (one route on its own)
     def route_at(i: int) -> dict:
         fw = fwd()
@@ -310,12 +328,16 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             lines.append(ui.warn("Global Watch is OFF (Forward menu): nothing is copied live until it is ON."))
         lines.append(f"🚫 <b>Ban words</b>: {len(bans)} here · " + ("only this route's list" if r.get("ban_mode") == "only"
                                                                   else f"added to the global list ({len(fw.bans)})"))
+        reps = r.get("replaces") or []
+        lines.append(f"🔁 <b>Replace rules</b>: {len(reps)} here · " + ("only this route's list" if r.get("replace_mode") == "only"
+                                                                      else f"after the global rules ({len(getattr(fw, 'replaces', []))})"))
         lines.append("🔢 <b>Serial numbers</b>: " + serial_line(r))
         lines += ["", ui.hint("These settings belong to this route only and are saved.")]
         rows = [[B("⏹ Stop Forward" if busy else "▶️ Start Forward", f"m:rsg:{i}".encode())],
                 [B(f"👁 Watch: {ON(r.get('active', True))}", f"m:rsw:{i}".encode())],
                 [B(f"🚫 Ban words ({len(bans)})", f"m:rsb:{i}".encode()),
-                 B(f"🔢 Serial: {ON(r.get('serial_on', True))}", f"m:rsn:{i}".encode())]]
+                 B(f"🔢 Serial: {ON(r.get('serial_on', True))}", f"m:rsn:{i}".encode())],
+                [B(f"🔁 Replace rules ({len(reps)})", f"m:rsr:{i}".encode())]]
         return "\n".join(lines), rows + [ui.nav_row(b"m:fw")]
 
     def serial_line(r: dict) -> str:
@@ -345,6 +367,24 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
         rows.append([B("🔒 Only this route's list ✅" if only else "➕ Combined with global ✅", f"m:rsbm:{i}".encode())])
         return txt, rows + [ui.nav_row(f"m:rs:{i}".encode())]
 
+    def s_route_reps(i: int):
+        fw = fwd()
+        r = route_at(i)
+        reps = r.get("replaces") or []
+        only = r.get("replace_mode") == "only"
+        rows = [[B(f"{x['old'][:14]} ➜ {(x['new'] or '∅')[:14]}", b"m:noop"), B("🗑", f"m:rsru:{i}:{k}".encode())]
+                for k, x in enumerate(reps)]
+        txt = (ui.head("🔁", f"Replace rules — route #{i}") + "\n"
+               + ui.hint("Applied to the texts copied by this route BEFORE they are sent. “Combined” runs them after the "
+                         f"global rules ({len(getattr(fw, 'replaces', []))} rule(s)); “Only this route” ignores the global rules here."))
+        if not reps:
+            txt += "\n\n" + ui.hint("No replace rules for this route yet.")
+        rows = rows[:40] + [[B("➕ Add rules", f"m:rsra:{i}".encode())]]
+        if reps:
+            rows.append([B("🧹 Clear all", f"m:rsrc:{i}".encode())])
+        rows.append([B("🔒 Only this route's rules ✅" if only else "➕ Combined with global ✅", f"m:rsrm:{i}".encode())])
+        return txt, rows + [ui.nav_row(f"m:rs:{i}".encode())]
+
     def s_route_serial(i: int):
         r = route_at(i)
         own = int(r.get("serial_start") or 0) > 0
@@ -365,7 +405,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             got = chat_at(back.decode().split(":")[2])
             return s_chat(got[0]) if got else s_fr(0)
         kind, _, num = back.decode().rpartition(":")
-        return {"m:rs": s_route, "m:rsb": s_route_bans, "m:rsn": s_route_serial}[kind](int(num))
+        return {"m:rs": s_route, "m:rsb": s_route_bans, "m:rsr": s_route_reps, "m:rsn": s_route_serial}[kind](int(num))
 
     # ------------------------------------------------------------------ plumbing
     async def put(event, screen, edit: bool = True) -> None:
@@ -523,6 +563,8 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
         "BAN": ui.head("🚫", "Ban words", "Send words, phrases, links or @names — separate several with a comma or a new line."),
         "RBAN": ui.head("🚫", "Ban words for this route", "Send words, phrases, links or @names — separate several "
                                                           "with a comma or a new line."),
+        "RREP": ui.head("🔁", "Replace rules", "Send the rules, one per line:\n<code>@old_name =&gt; @new_name</code>\n<code>01631275156 =&gt;</code> (nothing after the arrow = remove it)"),
+        "RRREP": ui.head("🔁", "Replace rules for this route", "Send the rules, one per line:\n<code>@old_name =&gt; @new_name</code>\n<code>01631275156 =&gt;</code> (nothing after the arrow = remove it)"),
         "RSER": ui.head("🔢", "Start number", "Send the number this route should count from, e.g. <code>1</code> "
                                               "or <code>250</code>."),
         "BD_START": ui.head("🗑", "Bulk delete") + "\n" + ui.step(1, 2, "send the link of the <b>first</b> (oldest) message "
@@ -536,7 +578,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                     "🧵 For one topic of a forum group add <code>/topic</code>, e.g. <code>-1001234567890/119</code>."),
     }
     BACKS = {"WM_TEXT": b"m:wm", "WM_TEXT_COLOR": b"m:wm", "WM_BG_COLOR": b"m:wm", "TARGET": b"m:set",
-             "FWD_SRC": b"m:fw", "FWD_DST": b"m:fw", "BAN": b"m:bn",
+             "FWD_SRC": b"m:fw", "FWD_DST": b"m:fw", "BAN": b"m:bn", "RREP": b"m:rp",
              "BD_START": b"m:fw", "BD_END": b"m:fw", "FR_CHAT": b"m:xr", "FR_RULES": b"m:xr",
              "XC_ADD": b"m:xr"}
 
@@ -713,7 +755,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             await event.respond(text, buttons=rows)
 
     app._wm_screen = s_wm  # used by /wm (plain) in control_bot
-    SCREENS = {b"m:wm": s_wm, b"m:set": s_settings, b"m:fw": s_forward, b"m:bn": s_bans, b"m:xr": s_fr}
+    SCREENS = {b"m:wm": s_wm, b"m:set": s_settings, b"m:fw": s_forward, b"m:bn": s_bans, b"m:rp": s_replaces, b"m:xr": s_fr}
 
     # ------------------------------------------------------------------ main-menu buttons
     @bot.on(events.CallbackQuery(data=lambda d: d.startswith(b"m:")))
@@ -896,6 +938,30 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 i = int(p[2])
                 await event.answer(ui.plain(await fwd().route_ban_clear(route_at(i))))
                 return await put(event, s_route_bans(i))
+            if a == "rsr":
+                return await put(event, s_route_reps(int(p[2])))
+            if a == "rsra":
+                i = int(p[2])
+                route_at(i)
+                return await ask(event, "RRREP", PROMPTS["RRREP"], f"m:rsr:{i}".encode(), {"route": i})
+            if a == "rsru":    # remove one replace rule of the route
+                i = int(p[2])
+                await event.answer(ui.plain(await fwd().route_rep_remove(route_at(i), int(p[3]))))
+                return await put(event, s_route_reps(i))
+            if a == "rsrm":    # after the global rules / only this route's rules
+                i = int(p[2])
+                r = route_at(i)
+                await event.answer(ui.plain(await fwd().set_replace_mode(r, "add" if r.get("replace_mode") == "only" else "only")))
+                return await put(event, s_route_reps(i))
+            if a == "rsrc":
+                i = int(p[2])
+                n = len(route_at(i).get("replaces") or [])
+                return await put(event, (ui.head("🧹", "Clear this route's replace rules?", f"{n} rule(s) will be removed."),
+                                         [ui.confirm_row("🧹 Yes, clear", f"m:rsrcy:{i}", f"m:rsr:{i}")]))
+            if a == "rsrcy":
+                i = int(p[2])
+                await event.answer(ui.plain(await fwd().route_rep_clear(route_at(i))))
+                return await put(event, s_route_reps(i))
             if a == "rsn":
                 return await put(event, s_route_serial(int(p[2])))
             if a == "rsnt":    # serial numbers ON / OFF for this route
@@ -1080,6 +1146,23 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 fw = fwd()
                 await fw._cmd_fwd("links off" if fw.strip_links else "links on")
                 return await put(event, s_forward())
+            if a == "rp":
+                return await put(event, s_replaces())
+            if a == "rpd":
+                fw = fwd()
+                if 0 <= int(p[2]) < len(fw.replaces):
+                    await fw._cmd_fwd(f"unrep {int(p[2]) + 1}")
+                return await put(event, s_replaces())
+            if a == "rpt":
+                fw = fwd()
+                await event.answer(ui.plain(await fw.set_replace_on(not fw.replace_on)))
+                return await put(event, s_replaces())
+            if a == "rpc":
+                return await put(event, (ui.head("🧹", "Clear all replace rules?", f"{len(fwd().replaces)} rule(s) will be removed."),
+                                         [ui.confirm_row("🧹 Yes, clear", "m:rpcy", "m:rp")]))
+            if a == "rpcy":
+                await fwd()._cmd_fwd("unrep all")
+                return await put(event, s_replaces())
             if a == "bn":
                 return await put(event, s_bans())
             if a == "bd":
@@ -1175,6 +1258,11 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             if kind == "BAN":
                 ans = await fwd()._cmd_fwd("ban " + event.raw_text)
                 return await home(event, back, ans.split("\n")[0])
+            if kind == "RREP":
+                ans = await fwd()._cmd_fwd("rep " + event.raw_text)
+                return await home(event, back, ans.split("\n")[0])
+            if kind == "RRREP":
+                return await home(event, back, await fwd().route_rep_add(route_at(st["route"]), event.raw_text))
             if kind == "RBAN":
                 return await home(event, back, await fwd().route_ban_add(route_at(st["route"]), event.raw_text))
             if kind == "RSER":

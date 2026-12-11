@@ -42,13 +42,15 @@ from unified_core.config import settings
 from unified_core.database import db
 from unified_core.tg import forum_topic_of, parse_chat_ref, parse_chat_topic, resolve_peer
 from unified_core.utils import NOTIFY_MARK, esc, short_error
-from unified_services import banwords, watermark
+from unified_services import banwords, textreplace, watermark
 from unified_services.fwd_ledger import Ledger, route_key
 
 log = logging.getLogger("zeba.forward")
 
 ROUTES_KEY = "FWD_ROUTES"
 BAN_KEY = "FWD_BAN"
+REPLACE_KEY = "FWD_REPLACE"                     # global replace rules [{"old","new"}] applied before every copy
+REPLACE_ON_KEY = "FWD_REPLACE_ON"               # global replace switch
 LINKS_KEY = "FWD_LINKS"
 MIX_KEY = "FWD_MIX"
 WATCH_KEY = "FWD_WATCH"                         # global Watch (auto-forward new messages) ON / OFF
@@ -76,6 +78,38 @@ def rkey(r: dict) -> str:
     return route_key(r["src"], r["dst"], _topic_id(r.get("src_topic")), _topic_id(r.get("dst_topic")))
 
 
+def clean_replaces(rows) -> list[dict]:
+    """Saved replace rules -> [{"old","new"}] (bad rows dropped). An empty "new" means: remove the keyword."""
+    out: list[dict] = []
+    for x in rows if isinstance(rows, list) else []:
+        if isinstance(x, dict) and str(x.get("old", "")).strip():
+            out.append({"old": str(x["old"]), "new": str(x.get("new", ""))})
+    return out
+
+
+def as_rules(rows: list[dict]) -> list[textreplace.Rule]:
+    return [textreplace.Rule(x["old"], x.get("new", "")) for x in rows]
+
+
+def merge_replaces(rows: list[dict], rules: list[textreplace.Rule]) -> tuple[int, int]:
+    """Add the parsed rules to `rows` in place; a keyword that exists already gets the new replacement.
+    Returns (added, updated). Raises ValueError when the list would get too long."""
+    added = updated = 0
+    for rule in rules:
+        for x in rows:
+            if x["old"].lower() == rule.old.lower():
+                if x["new"] != rule.new:
+                    x["new"] = rule.new
+                    updated += 1
+                break
+        else:
+            rows.append({"old": rule.old, "new": rule.new})
+            added += 1
+    if len(rows) > textreplace.MAX_RULES:
+        raise ValueError(f"too many replace rules (limit {textreplace.MAX_RULES} per list)")
+    return added, updated
+
+
 def route_defaults(r: dict) -> dict:
     """A saved route with every field present. Routes saved by older versions simply lack the new fields:
     Watch ON (`active`), no route ban words (`bans`, combined with the global list), serial numbers ON on the
@@ -91,6 +125,8 @@ def route_defaults(r: dict) -> dict:
             "dst_topic": _topic_id(r.get("dst_topic")),     # 0 = post in the chat itself, else into this forum topic
             "bans": [str(b) for b in bans if str(b).strip()] if isinstance(bans, list) else [],
             "ban_mode": "only" if r.get("ban_mode") == "only" else "add",   # add = on top of the global list
+            "replaces": clean_replaces(r.get("replaces")),                 # this route's own replace rules
+            "replace_mode": "only" if r.get("replace_mode") == "only" else "add",   # add = after the global rules
             "serial_on": bool(r.get("serial_on", True)),
             "serial_start": start if start > 0 else 0}                     # 0 = the global counter
 
@@ -190,6 +226,8 @@ class Forwarder:
         self.store = store                 # RuntimeConfig (Saved Messages) or None -> database settings
         self.routes: list[dict] = []       # {"src","dst","src_name","dst_name","active"}
         self.bans: list[str] = []          # words / urls cut out of copied captions
+        self.replaces: list[dict] = []     # global replace rules {"old","new"}: applied to every copy BEFORE it is sent
+        self.replace_on = True             # global replace switch (a route can still have its own rules)
         self.strip_links = bool(settings.FWD_STRIP_LINKS)   # remove every link from copied text
         self.resume_keys: list[str] = []   # route keys with an unfinished Forward all (saved in Saved Messages)
         self._shutting_down = False        # True while the process stops: interrupted jobs must stay on the list
@@ -224,6 +262,16 @@ class Forwarder:
         saved = self.store.saved.get(BAN_KEY) if self.store is not None else None
         self.bans = ([str(b) for b in saved if str(b).strip()] if isinstance(saved, list)
                      else banwords.split_bans(getattr(settings, "FWD_BAN", "")))
+        if self.store is not None:
+            self.replaces = clean_replaces(self.store.saved.get(REPLACE_KEY))
+            if isinstance(self.store.saved.get(REPLACE_ON_KEY), bool):
+                self.replace_on = self.store.saved[REPLACE_ON_KEY]
+        else:
+            try:
+                raw = await db.get_setting("fwd_replaces")
+                self.replaces = clean_replaces(json.loads(raw)) if raw else []
+            except Exception as exc:
+                log.warning("could not read saved replace rules: %s", exc)
         if self.store is not None and isinstance(self.store.saved.get(LINKS_KEY), bool):
             self.strip_links = self.store.saved[LINKS_KEY]
         if self.store is not None and isinstance(self.store.saved.get(MIX_KEY), bool):
@@ -273,6 +321,8 @@ class Forwarder:
         if self.store is not None:
             self.store.saved[ROUTES_KEY] = self.routes
             self.store.saved[BAN_KEY] = self.bans
+            self.store.saved[REPLACE_KEY] = self.replaces
+            self.store.saved[REPLACE_ON_KEY] = self.replace_on
             self.store.saved[LINKS_KEY] = self.strip_links
             self.store.saved[MIX_KEY] = self.mixing
             self.store.saved[WATCH_KEY] = self.watch
@@ -283,6 +333,7 @@ class Forwarder:
                 log.warning("could not save routes to Saved Messages: %s", exc)
         try:
             await db.set_setting("fwd_routes", json.dumps(self.routes))
+            await db.set_setting("fwd_replaces", json.dumps(self.replaces))
         except Exception as exc:
             log.debug("could not save routes to the database: %s", exc)
 
@@ -400,6 +451,15 @@ class Forwarder:
         have = {b.lower() for b in self.bans}
         return list(self.bans) + [b for b in own if b.lower() not in have]
 
+    def effective_replaces(self, route: dict) -> list[textreplace.Rule]:
+        """Replace rules for one route, in the order they run: the global list (when the global switch is ON), then
+        the route's own rules - or only the route's own rules (`replace_mode` "only" = it overrides the global list)."""
+        own = as_rules(route.get("replaces") or [])
+        if route.get("replace_mode") == "only" or not self.replace_on:
+            return own
+        have = {r.old.lower() for r in own}
+        return [r for r in as_rules(self.replaces) if r.old.lower() not in have] + own
+
     async def _copy(self, item: Item) -> str:
         """Copy one message / album to every route of the item. Returns sent | seen | skipped | empty | stopped."""
         if item.job is not None and item.job["stop"]:
@@ -426,8 +486,17 @@ class Forwarder:
             preview = isinstance(msgs[0].media, MessageMediaWebPage) and not self.strip_links
             delivered = 0
             for route in todo:
-                # every route cuts its own ban words (global list + the route's list, or only the route's list)
-                r_raw, r_ents = banwords.strip_banned(raw, ents, self.effective_bans(route))
+                # 1) replace rules run first (global + the route's own): the text is changed BEFORE it is forwarded
+                r_raw, r_ents = raw, ents
+                rules = self.effective_replaces(route)
+                if rules:
+                    try:
+                        r_raw, r_ents, _hits = textreplace.apply_rules(r_raw, r_ents, rules)
+                    except Exception as exc:         # a broken rule must never stop the copy itself
+                        log.warning("replace rules failed on %s:%s: %s", item.src, msgs[0].id, short_error(exc))
+                        r_raw, r_ents = raw, ents
+                # 2) every route cuts its own ban words (global list + the route's list, or only the route's list)
+                r_raw, r_ents = banwords.strip_banned(r_raw, r_ents, self.effective_bans(route))
                 if not specs and not r_raw:          # nothing left to send there: do not look at it again
                     self._mark(route, msgs)
                     continue
@@ -588,6 +657,38 @@ class Forwarder:
         route["bans"] = []
         await self._persist()
         return f"✅ Route ban list cleared ({n})"
+
+    async def route_rep_add(self, route: dict, text: str) -> str:
+        rules = textreplace.parse_rules(text)
+        added, updated = merge_replaces(route.setdefault("replaces", []), rules)
+        await self._persist()
+        return f"✅ Route replace rules: +{added}, updated {updated} ({len(route['replaces'])} total)"
+
+    async def route_rep_remove(self, route: dict, index: int) -> str:
+        rows = route.setdefault("replaces", [])
+        if not 0 <= index < len(rows):
+            raise ValueError("no such replace rule")
+        gone = rows.pop(index)
+        await self._persist()
+        return f"✅ Removed: {gone['old']}"
+
+    async def route_rep_clear(self, route: dict) -> str:
+        n = len(route.get("replaces") or [])
+        route["replaces"] = []
+        await self._persist()
+        return f"✅ Route replace rules cleared ({n})"
+
+    async def set_replace_mode(self, route: dict, mode: str) -> str:
+        route["replace_mode"] = "only" if mode == "only" else "add"
+        await self._persist()
+        if route["replace_mode"] == "only":
+            return "🔒 Only this route's replace rules are used (the global rules are ignored here)."
+        return "➕ This route's replace rules run after the global rules."
+
+    async def set_replace_on(self, on: bool) -> str:
+        self.replace_on = bool(on)
+        await self._persist()
+        return f"🔁 Global replace rules: {'ON ✅' if self.replace_on else 'OFF ❌'} (saved)."
 
     async def set_ban_mode(self, route: dict, mode: str) -> str:
         route["ban_mode"] = "only" if mode == "only" else "add"
@@ -1050,6 +1151,8 @@ class Forwarder:
         "<code>.fwd reset n</code> (forget what was copied)\n"
         "🔗 <code>.fwd links on|off</code> — links are removed from copied text\n"
         "🚫 <code>.fwd ban word, @name</code> · <code>.fwd bans</code> · <code>.fwd unban n</code> — removed too\n"
+        "🔁 <code>.fwd rep @old =&gt; @new</code> (one rule per line) · <code>.fwd reps</code> · <code>.fwd unrep n</code> — "
+        "the text is replaced <b>before</b> it is forwarded\n"
         "Every copy ends with a serial number (ZF-000123); a message is never copied twice."
     )
 
@@ -1212,6 +1315,38 @@ class Forwarder:
         await self._persist()
         return "✅ Removed.\n" + self._fmt_bans()
 
+    def _fmt_replaces(self) -> str:
+        head = f"🔁 <b>Replace rules</b> (applied to every copied text before it is sent) · {'ON ✅' if self.replace_on else 'OFF ❌'}"
+        if not self.replaces:
+            return (head + "\nempty\nAdd (one rule per line): <code>.fwd rep @old =&gt; @new</code>\n"
+                    "Remove a word: <code>.fwd rep 01631275156 =&gt;</code>")
+        lines = [f"{i}. <code>{esc(x['old'])}</code> ➜ " + (f"<code>{esc(x['new'])}</code>" if x["new"] else "<i>(removed)</i>")
+                 for i, x in enumerate(self.replaces, 1)]
+        return (head + "\n" + "\n".join(lines)
+                + "\n<code>.fwd unrep n|word</code> · <code>.fwd unrep all</code> · <code>.fwd reps on|off</code>")
+
+    async def _cmd_replace(self, sub: str, rest: str) -> str:
+        if sub in ("reps", "replaces") or (sub in ("rep", "replace") and not rest):
+            if rest.lower() in ("on", "off"):
+                return await self.set_replace_on(rest.lower() == "on")
+            return self._fmt_replaces()
+        if sub in ("rep", "replace"):
+            added, updated = merge_replaces(self.replaces, textreplace.parse_rules(rest))
+            await self._persist()
+            return f"✅ Replace rules: +{added}, updated {updated}\n" + self._fmt_replaces()
+        key = rest.strip()
+        if key.lower() == "all":
+            self.replaces.clear()
+        elif key.isdigit() and 1 <= int(key) <= len(self.replaces):
+            self.replaces.pop(int(key) - 1)
+        else:
+            keep = [x for x in self.replaces if x["old"].lower() != key.lower()]
+            if len(keep) == len(self.replaces):
+                raise ValueError("not in the replace list (.fwd reps)")
+            self.replaces[:] = keep
+        await self._persist()
+        return "✅ Removed.\n" + self._fmt_replaces()
+
     def _pick(self, arg: str) -> list[dict]:
         if not arg:
             return list(self.routes)
@@ -1240,6 +1375,9 @@ class Forwarder:
                 return (f"🔀 Mixing is <b>{'ON ✅' if self.mixing else 'OFF ❌'}</b>. "
                         "Use <code>.fwd mix on</code> / <code>.fwd mix off</code>")
             return await self.set_mixing(rest.lower() == "on")
+        if sub in ("rep", "replace", "reps", "replaces", "unrep", "unreplace"):
+            # the rules keep their line breaks: take the text after the sub-command as typed
+            return await self._cmd_replace(sub, arg[len(parts[0]):].strip())
         if sub == "all":
             return self.start_all(self._pick(rest))
         if sub in ("stop", "cancel"):
