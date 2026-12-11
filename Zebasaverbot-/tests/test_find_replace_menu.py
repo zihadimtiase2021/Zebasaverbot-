@@ -117,11 +117,14 @@ def start(cb, nm):
     return ev
 
 
-def test_forward_menu_has_the_button():
+def test_find_replace_has_its_own_tab_not_a_forward_button():
     _, cb, _ = make()
     ev = Ev(b"m:fw")
     run(cb(ev))
-    assert b"m:frep" in data(ev)
+    assert b"m:frep" not in data(ev)                    # it moved to the home tab
+    ev = Ev(b"m:xr")
+    run(cb(ev))
+    assert b"m:xra" in data(ev) and b"m:frep" in data(ev)      # add rules / one-time rules
 
 
 def test_full_flow_count_then_replace():
@@ -179,7 +182,7 @@ def test_cancel_drops_the_plan_and_stale_plans_expire(monkeypatch):
     run(nm(Ev(text="@rk09444 => @new1")))
     ev = Ev(b"m:frepx")                                           # Cancel on the confirmation screen
     run(cb(ev))
-    assert "routes" in ev.out[0][1] or "Forward" in ev.out[0][1]
+    assert "saved rule" in ev.out[0][1]                  # back on the Find & replace tab
     ev = Ev(b"m:frepy")
     run(cb(ev))
     assert "expired" in ev.out[0][1] and client.edits == []

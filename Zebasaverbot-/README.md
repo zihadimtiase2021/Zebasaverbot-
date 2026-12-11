@@ -322,7 +322,22 @@ The account in `SESSION_STRING` (or the session file) is the **primary** one. An
   **⏹ Stop** button (what was already deleted stays deleted); only one bulk delete runs per admin, and an unconfirmed
   confirmation screen expires after 10 minutes.
 
-## 🔎 Find & replace in a chat (control bot → 🔁 Forward → 🔎 Find & replace)
+## 🔎 Find & replace in a chat (control bot → 🏠 main menu → 🔎 Find & Replace)
+
+Find & Replace now has **its own tab on the main menu** with a **saved rule list** (keywords, @names, numbers, URLs):
+
+| Button | Does |
+|---|---|
+| ➕ Add rules | one rule per line, several at once (`@old => @new`, `https://t.me/oldch => https://t.me/newch`, `01631275156 =>`). A keyword already in the list just gets the new replacement |
+| tap a rule | switch it ✅ ON / ⏸ OFF (OFF rules stay in the list but are skipped) |
+| ✏️ / 🗑 | edit / delete one rule · `🧹 Clear` deletes all (asks first) · `☑️ All ON` / `⏸ All OFF` |
+| ▶️ Run (n) | runs every ON rule in a chat (send a link / @username, or tap **Same chat as last time**) → *Count only* or *Replace now* |
+| ✍️ One-time rules | the old flow: chat + rules typed once, not saved |
+
+The list is saved in Saved Messages (tag `#zeba_frrules`, survives redeploys) and in the database. URL keywords match with or
+without `http(s)://` / `www.` (`t.me/old` does not touch `t.me/older`); removing a URL removes the whole link.
+
+
 
 Fixes old posts in bulk: give the bot a chat and a list of keywords, and every message of that chat (text or media caption)
 that contains a keyword is **edited in place**.

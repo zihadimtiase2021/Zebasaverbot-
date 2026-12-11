@@ -1,7 +1,7 @@
 """Button menus of the control bot: every live setting can be changed with taps, no commands needed.
 
 Screens: Watermark (text, font, colours, position, size, switches, preview) · Settings (target channel, caption and
-comment switches) · Translation (provider) · Forward routes (watch on/off, Forward all, progress, links, ban words, delete, add). Text input (watermark text, hex colour,
+comment switches) · Translation (provider) · 🔎 Find & replace (saved keyword / URL list: add, edit, delete, on/off, run) · Forward routes (watch on/off, Forward all, progress, links, ban words, delete, add). Text input (watermark text, hex colour,
 channel, route chats) is asked in chat: tap the button, then send the value (Cancel button on every prompt).
 
 Several Telegram accounts: the Forward screens work on ONE account at a time (👤 Account button = pick it). When a new
@@ -13,6 +13,7 @@ import contextvars
 import html
 import logging
 import time
+import zlib
 
 from telethon import Button, errors, events
 
@@ -46,6 +47,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
     running: dict[int, dict] = {}  # admin id -> bulk delete that is running now {"stop": bool}
     rplans: dict[int, dict] = {}   # admin id -> find & replace waiting for the confirmation {"plan", "client", "back", "ts"}
     rrunning: dict[int, dict] = {}  # admin id -> find & replace that is running now {"stop": bool}
+    book_box: dict = {}            # {"book": RuleBook} - the saved find & replace rules (loaded on first use)
     PLAN_TTL = 600                 # seconds a bulk delete / find & replace confirmation stays valid
     app._menu_pending = pending    # find edit (edit_cmds) clears a half-finished prompt of the same admin
     who: contextvars.ContextVar[int] = contextvars.ContextVar("zeba_menu_admin", default=0)
@@ -213,7 +215,6 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
         who_row = [[B(f"👤 Account: {fw_entry()[1][:24]}  ▸ change", b"m:fac")]] if many else []
         return txt, who_row + rows + extra + [
             [B("➕ Add route", b"m:fa"), B("🗑 Bulk delete", b"m:bdl")],
-            [B("🔎 Find & replace", b"m:frep")],
             [B(f"🔗 Remove links: {ON(fw.strip_links)}", b"m:fk"), B(f"🚫 Ban words ({len(fw.bans)})", b"m:bn")],
             MAIN]
 
@@ -378,6 +379,73 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
         pending[event.sender_id] = {"kind": kind, "back": back, **(extra or {})}
         await event.edit(prompt + "\n\n" + ui.hint("Send it as a message now."), buttons=[ui.cancel_row()])
 
+    # ------------------------------------------------------------------ 🔎 Find & replace: the saved rule list (home tab)
+    FR_PER_PAGE = 6
+
+    async def get_book():
+        from unified_services.fr_rules import RuleBook
+        if "book" not in book_box:
+            bk = RuleBook(getattr(rt(), "userbot", None))
+            await bk.load()
+            book_box["book"] = bk
+        return book_box["book"]
+
+    def book():
+        return book_box["book"]
+
+    def rid(item: dict) -> str:
+        """Short id of a rule: a tap on an old message cannot hit a different rule after the list changed."""
+        return format(zlib.crc32(item["old"].lower().encode()) & 0xFFFF, "x")
+
+    def rule_label(item: dict, width: int = 22) -> str:
+        old = item["old"].replace("\n", " ")
+        new = item["new"].replace("\n", " ")
+        short = lambda t: t if len(t) <= width else t[:width - 1] + "…"       # noqa: E731
+        return f"{short(old)} → {short(new) if new else '🗑'}"
+
+    def s_fr(page: int = 0, note: str = ""):
+        bk = book()
+        items = bk.items
+        pages = max(1, -(-len(items) // FR_PER_PAGE))
+        page = max(0, min(page, pages - 1))
+        rows = []
+        for n in range(page * FR_PER_PAGE, min(len(items), (page + 1) * FR_PER_PAGE)):
+            it = items[n]
+            k = f"{n}:{rid(it)}"
+            rows.append([B(f"{'✅' if it.get('on', True) else '⏸'} {rule_label(it)}", f"m:xrt:{k}:{page}".encode()),
+                         B("✏️", f"m:xre:{k}".encode()), B("🗑", f"m:xrd:{k}:{page}".encode())])
+        on = len(bk.active())
+        lines = [ui.head("🔎", "Find &amp; replace", f"{len(items)} saved rule(s) · <b>{on}</b> ON")]
+        if note:
+            lines.insert(0, note + "\n")
+        if items:
+            lines.append("")
+            lines += [f"{n + 1}. {'✅' if it.get('on', True) else '⏸'} <code>{html.escape(it['old'])}</code> → "
+                      + (f"<code>{html.escape(it['new'])}</code>" if it["new"] else "<i>(removed)</i>")
+                      for n, it in list(enumerate(items))[page * FR_PER_PAGE:(page + 1) * FR_PER_PAGE]]
+        else:
+            lines += ["", ui.hint("No rules yet. Tap ➕ Add and send keywords, @names, numbers or URLs.")]
+        lines += ["", ui.hint("Tap a rule = switch it ON / OFF · ✏️ edit · 🗑 delete. ▶️ Run replaces every ON rule in a chat "
+                              "(you confirm first). The list is saved and survives restarts.")]
+        btn = rows
+        if pages > 1:
+            btn.append(ui.pager_row("m:xr:", page, pages))
+        btn.append([B("➕ Add rules", b"m:xra"), B(f"▶️ Run ({on})", b"m:xrg")])
+        if items:
+            btn.append([B("☑️ All ON", b"m:xrn"), B("⏸ All OFF", b"m:xrf"), B("🧹 Clear", b"m:xrc")])
+        btn.append([B("✍️ One-time rules", b"m:frep")])
+        btn.append(ui.nav_row())
+        return "\n".join(lines), btn
+
+    def xr_add_prompt() -> str:
+        return (ui.head("➕", "Add rules", "One rule per line (several lines at once are fine):") + "\n"
+                "<code>@old_name =&gt; @new_name</code>\n"
+                "<code>https://t.me/oldchannel =&gt; https://t.me/newchannel</code>\n"
+                "<code>01631275156 =&gt;</code>  <i>(nothing after the arrow = remove it)</i>\n\n"
+                + ui.hint("A keyword that is already in the list just gets the new replacement. "
+                          "Capital / small letters do not matter."))
+
+
     PROMPTS = {
         "WM_TEXT": ui.head("✏️", "Watermark text", "Send the text (e.g. <code>@mychannel</code>). Several lines are fine."),
         "WM_TEXT_COLOR": ui.head("🎨", "Text color", "Send a name (<code>white</code>) or hex (<code>#ffcc00</code>)."),
@@ -394,13 +462,15 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
         "FR_CHAT": ui.head("🔎", "Find &amp; replace") + "\n" + ui.step(1, 2, "send the <b>chat</b> whose messages should be "
                     "changed: any message link of it (e.g. <code>https://t.me/zdzim/1</code>) or its <code>@username</code>.\n"
                     "The number in the link does not matter - <b>every</b> message of the chat is checked."),
+        "XR_ADD": xr_add_prompt(),
         "FWD_SRC": ui.head("📤", "Add route") + "\n" + ui.step(1, 2, "send the <b>source</b> chat "
                     "(<code>@username</code>, link or id).\n"
                     "🧵 For one topic of a forum group add <code>/topic</code>, e.g. <code>-1001234567890/119</code>."),
     }
     BACKS = {"WM_TEXT": b"m:wm", "WM_TEXT_COLOR": b"m:wm", "WM_BG_COLOR": b"m:wm", "TARGET": b"m:set",
              "FWD_SRC": b"m:fw", "FWD_DST": b"m:fw", "BAN": b"m:bn",
-             "BD_START": b"m:fw", "BD_END": b"m:fw", "FR_CHAT": b"m:fw", "FR_RULES": b"m:fw"}
+             "BD_START": b"m:fw", "BD_END": b"m:fw", "FR_CHAT": b"m:xr", "FR_RULES": b"m:xr",
+             "XR_ADD": b"m:xr", "XR_EDIT": b"m:xr", "XR_CHAT": b"m:xr"}
 
     def fr_rules_prompt() -> str:
         return (ui.head("🔎", "Find &amp; replace") + "\n" + ui.step(2, 2, "send the <b>rules</b>, one per line:") + "\n"
@@ -412,6 +482,22 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                           "Bangla digits are found too, a +88 country-code spelling needs its own rule).") + "\n"
                 f"👤 Account: <b>{html.escape(fw_entry()[1])}</b> — it must be the one that posted the messages, "
                 "or an admin who may edit them (change it in the Forward menu).")
+
+    async def xr_plan(event, chat: str, rules: list, edit: bool = False) -> None:
+        """Resolve the chat for the saved rules and show the confirmation (Count only / Replace now)."""
+        from unified_services import find_replace
+        client = fwd().userbot
+        plan = await find_replace.make_plan(client, chat, rules)
+        bk = await get_book()
+        if bk.last_chat != chat:
+            bk.last_chat = chat
+            await bk.save()
+        rplans[event.sender_id] = {"plan": plan, "client": client, "back": b"m:xr", "ts": time.time()}
+        buttons = [[B("🔍 Count only", b"m:frepc"), B("✏️ Replace now", b"m:frepy")], ui.cancel_row(b"m:frepx")]
+        if edit:
+            await event.edit(plan.summary(), buttons=buttons)
+        else:
+            await event.respond(plan.summary(), buttons=buttons)
 
     async def home(event, back: bytes, note: str = "") -> None:
         """After a typed value: confirmation + the screen the person came from, as a new message."""
@@ -444,7 +530,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                                          should_stop=lambda: run["stop"])
         finally:
             rrunning.pop(uid, None)
-        rows = [ui.nav_row(b"m:fw", back_label="🔁 Forward menu")]
+        rows = [ui.nav_row(b"m:xr", back_label="🔎 Find & replace")]
         if dry and res.matched:                     # the same plan can be started for real right away
             st["ts"] = time.time()
             rplans[uid] = st
@@ -456,7 +542,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             await event.respond(res.text(), buttons=rows)
 
     app._wm_screen = s_wm  # used by /wm (plain) in control_bot
-    SCREENS = {b"m:wm": s_wm, b"m:set": s_settings, b"m:fw": s_forward, b"m:bn": s_bans}
+    SCREENS = {b"m:wm": s_wm, b"m:set": s_settings, b"m:fw": s_forward, b"m:bn": s_bans, b"m:xr": s_fr}
 
     # ------------------------------------------------------------------ main-menu buttons
     @bot.on(events.CallbackQuery(data=lambda d: d.startswith(b"m:")))
@@ -702,13 +788,81 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 finally:
                     running.pop(event.sender_id, None)
                 return await event.edit(res.text(), buttons=[ui.nav_row(b"m:fw", back_label="🔁 Forward menu")])
+            if a == "xr":      # 🔎 Find & replace: the saved rule list
+                await get_book()
+                for d in (plans, rplans, choices, pending):
+                    d.pop(event.sender_id, None)
+                return await put(event, s_fr(int(p[2]) if len(p) > 2 and p[2].isdigit() else 0))
+            if a in ("xrt", "xrd", "xre"):       # toggle / delete / edit one rule: m:xrX:<n>:<id>[:<page>]
+                bk = await get_book()
+                n, key = int(p[2]), p[3]
+                page = int(p[4]) if len(p) > 4 and p[4].isdigit() else 0
+                if not 0 <= n < len(bk) or rid(bk.items[n]) != key:      # the list changed since this screen was drawn
+                    await event.answer("The list has changed - here is the current one.", alert=True)
+                    return await put(event, s_fr(page))
+                if a == "xrt":
+                    bk.toggle(n)
+                    await bk.save()
+                    return await put(event, s_fr(page))
+                if a == "xrd":
+                    gone = bk.delete(n)
+                    await bk.save()
+                    await event.answer(f"Deleted: {gone['old'][:40]}")
+                    return await put(event, s_fr(page))
+                it = bk.items[n]
+                txt = (ui.head("✏️", f"Edit rule #{n + 1}") + "\nNow: <code>" + html.escape(it["old"]) + " =&gt; "
+                       + html.escape(it["new"]) + "</code>\n\n"
+                       + ui.step(1, 1, "send the new rule as one line, e.g. <code>@old =&gt; @new</code> "
+                                       "(nothing after the arrow = remove it)."))
+                return await ask(event, "XR_EDIT", txt, b"m:xr", {"n": n, "rid": key})
+            if a == "xra":
+                await get_book()
+                return await ask(event, "XR_ADD", PROMPTS["XR_ADD"], b"m:xr")
+            if a in ("xrn", "xrf"):               # all ON / all OFF
+                bk = await get_book()
+                bk.set_all(a == "xrn")
+                await bk.save()
+                return await put(event, s_fr(0))
+            if a == "xrc":                         # clear the whole list: ask first
+                bk = await get_book()
+                if not len(bk):
+                    return await event.answer("The list is empty.", alert=True)
+                return await put(event, (ui.head("🧹", "Delete every saved rule?", f"{len(bk)} rule(s) will be removed.")
+                                         + "\n" + ui.hint("This cannot be undone."),
+                                         [ui.confirm_row("🧹 Yes, delete all", b"m:xrcy", b"m:xr")]))
+            if a == "xrcy":
+                bk = await get_book()
+                bk.clear()
+                await bk.save()
+                return await put(event, s_fr(0, ui.ok("All rules deleted.")))
+            if a in ("xrg", "xrl"):                # ▶️ Run the ON rules: which chat?
+                bk = await get_book()
+                rules = bk.active()
+                if not rules:
+                    return await event.answer("No rule is ON - add a rule or switch one ON first.", alert=True)
+                if getattr(fwd(), "userbot", None) is None:
+                    return await event.answer("The account is not running.", alert=True)
+                if event.sender_id in rrunning:
+                    return await event.answer("Find & replace is already running - stop it first.", alert=True)
+                if a == "xrl":                     # the chat of the last run, one tap
+                    if not bk.last_chat:
+                        return await event.answer("No earlier chat saved.", alert=True)
+                    return await xr_plan(event, bk.last_chat, rules, edit=True)
+                pending[event.sender_id] = {"kind": "XR_CHAT", "back": b"m:xr"}
+                rows = [[B(f"↩️ Same chat as last time: {bk.last_chat[:28]}", b"m:xrl")]] if bk.last_chat else []
+                return await event.edit(
+                    ui.head("▶️", f"Run {len(rules)} rule(s)") + "\n" + ui.step(1, 1, "send the <b>chat</b> whose messages should "
+                    "be changed: any message link of it (e.g. <code>https://t.me/zdzim/1</code>) or its <code>@username</code>.\n"
+                    "<b>Every</b> message of the chat is checked.\n"
+                    f"👤 Account: <b>{html.escape(fw_entry()[1])}</b> — it must be the one that posted the messages, or an admin "
+                    "who may edit them.") + "\n\n" + ui.hint("Send it as a message now."), buttons=rows + [ui.cancel_row()])
             if a == "frep":    # Find & replace: step 1
                 plans.pop(event.sender_id, None)
                 rplans.pop(event.sender_id, None)
                 choices.pop(event.sender_id, None)
                 if getattr(fwd(), "userbot", None) is None:
                     return await event.answer("The account is not running.", alert=True)
-                return await ask(event, "FR_CHAT", PROMPTS["FR_CHAT"], b"m:fw")
+                return await ask(event, "FR_CHAT", PROMPTS["FR_CHAT"], b"m:xr")
             if a in ("frepc", "frepy"):   # Find & replace: count only / replace now
                 st = rplans.get(event.sender_id)
                 if st is None or time.time() - st.get("ts", 0) > PLAN_TTL:
@@ -719,9 +873,10 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 if a == "frepy":
                     rplans.pop(event.sender_id, None)
                 return await frun(event, st, dry=(a == "frepc"))
-            if a == "frepx":    # Find & replace: cancelled on the confirmation screen -> back to the Forward menu
+            if a == "frepx":    # Find & replace: cancelled on the confirmation screen -> back to the rule list
                 rplans.pop(event.sender_id, None)
-                return await put(event, s_forward())
+                await get_book()
+                return await put(event, s_fr(0))
             if a == "freps":    # Find & replace: stop the running run
                 run = rrunning.get(event.sender_id)
                 if run is None:
@@ -842,6 +997,32 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 plans[event.sender_id] = {"plan": plan, "client": client, "back": back, "ts": time.time()}
                 return await event.respond(plan.summary(), buttons=[
                     ui.confirm_row(f"🗑 Yes, delete {plan.total}", b"m:bdy", b"m:cancel")])
+            if kind == "XR_ADD":
+                bk = await get_book()
+                added, updated, warns = bk.add(event.raw_text)
+                await bk.save()
+                msg = ui.ok(f"Added <b>{added}</b> rule(s)" + (f" · updated <b>{updated}</b>" if updated else "")
+                            + (" (nothing new - all of them were already in the list)" if not (added or updated) else ""))
+                if warns:
+                    msg += "\n" + "\n".join(ui.warn(html.escape(w)) for w in warns)
+                return await home(event, back, msg)
+            if kind == "XR_EDIT":
+                bk = await get_book()
+                n = st["n"]
+                if not 0 <= n < len(bk) or rid(bk.items[n]) != st["rid"]:
+                    return await home(event, back, ui.warn("That rule changed meanwhile - nothing was edited."))
+                warns = bk.edit(n, event.raw_text)
+                await bk.save()
+                msg = ui.ok(f"Rule #{n + 1} saved: <code>{html.escape(bk.items[n]['old'])}</code>")
+                if warns:
+                    msg += "\n" + "\n".join(ui.warn(html.escape(w)) for w in warns)
+                return await home(event, back, msg)
+            if kind == "XR_CHAT":
+                bk = await get_book()
+                rules = bk.active()
+                if not rules:
+                    return await home(event, back, ui.warn("No rule is ON any more - nothing to run."))
+                return await xr_plan(event, val, rules)
             if kind == "FR_CHAT":
                 from unified_services import find_replace
                 await find_replace.resolve_chat(fwd().userbot, val)      # a bad / unknown chat is refused now

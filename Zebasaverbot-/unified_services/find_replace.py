@@ -44,6 +44,7 @@ DENIED = _errs("MessageAuthorRequiredError", "ChatAdminRequiredError", "ChatWrit
                "UserNotParticipantError", "ChannelPrivateError", "ChatRestrictedError", "ChatForbiddenError")
 TOO_OLD = _errs("MessageEditTimeExpiredError")
 GONE = _errs("MessageIdInvalidError", "MessageNotFoundError")
+TOO_LONG = _errs("MediaCaptionTooLongError", "MessageTooLongError")      # the new text does not fit (1024 / 4096)
 
 
 def parse_chat_link(text: str) -> int | str:
@@ -98,6 +99,7 @@ class ReplaceResult:
     denied: int = 0             # the account may not edit them
     too_old: int = 0            # Telegram's edit time limit
     empty: int = 0              # a text-only message would end up empty (left as it is)
+    too_long: int = 0           # the new text would be longer than Telegram allows (left as it is)
     failed: int = 0
     flood_waits: int = 0
     note: str = ""
@@ -119,6 +121,8 @@ class ReplaceResult:
             extra.append(f"🕰 too old to edit: {self.too_old}")
         if self.empty:
             extra.append(f"⏭ would be empty: {self.empty}")
+        if self.too_long:
+            extra.append(f"📏 too long after replace: {self.too_long}")
         if self.failed:
             extra.append(f"❌ failed: {self.failed}")
         if self.flood_waits:
@@ -177,7 +181,7 @@ def _has_media(msg) -> bool:
 
 
 async def _edit(client, plan: ReplacePlan, msg, text: str, ents: list, result: ReplaceResult) -> str:
-    """One edit -> 'ok' | 'same' | 'denied' | 'old' | 'gone' | 'failed'."""
+    """One edit -> 'ok' | 'same' | 'denied' | 'old' | 'gone' | 'long' | 'failed'."""
     keep_preview = type(getattr(msg, "media", None)).__name__ == "MessageMediaWebPage"
     try:
         await _with_flood_wait(lambda: client.edit_message(
@@ -191,6 +195,8 @@ async def _edit(client, plan: ReplacePlan, msg, text: str, ents: list, result: R
         return "old"
     except GONE:
         return "gone"
+    except TOO_LONG:
+        return "long"
     except errors.FloodWaitError:
         raise
     except Exception as exc:
@@ -240,6 +246,8 @@ async def run(client, plan: ReplacePlan, *, dry_run: bool = False, progress=None
                             denied_in_a_row += 1
                         elif outcome == "old":
                             res.too_old += 1
+                        elif outcome == "long":
+                            res.too_long += 1
                         elif outcome == "failed":
                             res.failed += 1
                         if outcome == "denied" and not res.edited and denied_in_a_row >= DENIED_LIMIT:

@@ -37,7 +37,7 @@ from unified_services.banwords import _TRAIL, _cut, _finish, _surrogates, _widen
 MAX_RULES = 30
 MIN_KEYWORD = 2
 
-_SEP = re.compile(r"\s*(?:=>|->|→|\|)\s*|\s+=\s+|\s+replace(?:d)?\s+with\s+", re.IGNORECASE)
+_SEP = re.compile(r"\s*(?:=>|->|→)\s*|\s+\|\s+|\s+=\s+|\s+replace(?:d)?\s+with\s+", re.IGNORECASE)
 _NUMBERING = re.compile(r"^\s*\d{1,2}[.)]\s+")
 # a heading line above the rules is not a rule: "Keyword:", "Keywords", "Rules:", "Find & replace:" ...
 _HEADER = re.compile(r"(?i)(?:keywords?\s*:?|(?:rules?|replacements?|find\s*(?:&|and)\s*replace|find|replace|list)\s*:)")
@@ -120,6 +120,23 @@ def _edges(old: str) -> tuple[str, str]:
 
 
 _LINK_HEAD = r"(?:https?://)?(?:www\.)?(?:t|telegram)\.(?:me|dog)/"
+# a URL / domain keyword: ``https://t.me/old``, ``t.me/old``, ``www.shop.com/a``, ``shop.com``
+_URL_KEY = re.compile(r"(?:https?://)?(?:www\.)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?#:]\S*)?", re.IGNORECASE)
+
+
+def is_url_keyword(old: str) -> bool:
+    return bool(_URL_KEY.fullmatch(old.strip())) and not old.startswith("@")
+
+
+def _url_pattern(old: str, delete: bool) -> str:
+    """``https://t.me/old`` finds ``http://t.me/old``, ``https://www.t.me/old/`` ... ; a keyword written without the
+    scheme leaves the scheme of the text alone. Never inside another domain / longer name (``t.me/older``, ``at.me/old``).
+    When the URL is removed, everything that follows it (``/123``, ``?x=1``) goes too."""
+    m = re.match(r"(?i)(https?://)?(www\.)?(.*)", old.strip())
+    scheme, core = bool(m.group(1)), m.group(3).rstrip("/")
+    tail = r"(?![\w-])" + (r"(?:[/?#]\S*)?" if delete else "")
+    return r"(?<![\w.@-])" + (r"(?:https?://)?" if (scheme or delete) else "") + r"(?:www\.)?" + re.escape(core) + tail
+
 
 
 def _trim(s: str, a: int, e: int) -> int:
@@ -136,8 +153,11 @@ class _Compiled:
         pre, post = _edges(self.old)
         if re.fullmatch(r"\d+", self.old) and self.old.isdecimal() and len(self.old) >= MIN_FLEX_DIGITS:
             self.text_pat = re.compile(_flex_number(self.old))
+        elif is_url_keyword(self.old):
+            self.text_pat = re.compile(_url_pattern(self.old, self.delete), re.IGNORECASE)
         else:
             self.text_pat = re.compile(pre + re.escape(self.old) + post, re.IGNORECASE)
+        self.is_url = is_url_keyword(self.old) and not re.fullmatch(r"\d+", self.old)
         self.link_pat = None
         if re.fullmatch(r"@\w+", self.old) and (self.delete or re.fullmatch(r"@\w+", self.new)):
             name = re.escape(self.old[1:])
@@ -149,7 +169,8 @@ class _Compiled:
 
     # -- visible text
     def find_spans(self, s: str) -> list[tuple[int, int, str]]:
-        spans = [(m.start(), m.end(), self.new) for m in self.text_pat.finditer(s)]
+        spans = [(m.start(), _trim(s, m.start(), m.end()) if (self.is_url and self.delete) else m.end(), self.new)
+                 for m in self.text_pat.finditer(s)]
         if self.link_pat is not None:
             for m in self.link_pat.finditer(s):
                 if self.delete:

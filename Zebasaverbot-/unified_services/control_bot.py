@@ -91,6 +91,7 @@ def register_control_bot(app: App, accounts=None) -> None:
             [Button.inline(f"🤖 Auto Mode: {'ON ⚡' if auto else 'OFF ⚪'}", b"toggle_auto")],
             [Button.inline("💧 Watermark", b"m:wm"), Button.inline("⚙️ Settings", b"m:set")],
             [Button.inline("🌐 Translation", b"m:tr"), Button.inline("🔁 Forward", b"m:fw")],
+            [Button.inline("🔎 Find & Replace", b"m:xr")],
             [Button.inline("📊 Stats", b"stats"), Button.inline("📖 Help", b"help")],
             [Button.inline("🔄 Reset", b"reset_config"), Button.inline("♻️ Restart", b"restart_server")],
             ui.close_row(),
