@@ -106,6 +106,31 @@ class ReplaceResult:
     examples: list = field(default_factory=list)     # (link, before, after) - dry run only
     errors: list = field(default_factory=list)
 
+    def line(self, name: str = "") -> str:
+        """One short line for a multi-chat report."""
+        head = f"<b>{_html.escape(name)}</b>: " if name else ""
+        if self.dry_run:
+            out = f"📨 {self.scanned} scanned · 🎯 {self.matched} to edit · 🔁 {self.replacements}"
+        else:
+            icon = "⚠️" if (self.failed or self.denied or self.note) else "✅"
+            out = f"{icon} 📨 {self.scanned} scanned · 🎯 {self.matched} found · ✏️ {self.edited} edited"
+        extra = []
+        if self.denied:
+            extra.append(f"🔒 {self.denied}")
+        if self.too_old:
+            extra.append(f"🕰 {self.too_old}")
+        if self.empty:
+            extra.append(f"⏭ {self.empty}")
+        if self.too_long:
+            extra.append(f"📏 {self.too_long}")
+        if self.failed:
+            extra.append(f"❌ {self.failed}")
+        if extra:
+            out += " · " + " ".join(extra)
+        if self.note:
+            out += f"\n   <i>{_html.escape(self.note[:160])}</i>"
+        return head + out
+
     def text(self) -> str:
         if self.dry_run:
             out = (f"🔍 <b>Count finished</b> — nothing was changed\n📨 scanned: <b>{self.scanned}</b> · "
@@ -156,14 +181,17 @@ async def resolve_chat(client, chat_text: str):
         raise ValueError("that chat was not found - this account must be a member of it") from exc
 
 
+def chat_name(ent) -> str:
+    try:
+        return utils.get_display_name(ent) or "chat"
+    except Exception:
+        return "chat"
+
+
 async def make_plan(client, chat_text: str, rules: list) -> ReplacePlan:
     """Resolve the chat and bundle it with the rules. Raises ValueError with a message that can be shown."""
     ent = await resolve_chat(client, chat_text)
-    try:
-        name = utils.get_display_name(ent) or "chat"
-    except Exception:
-        name = "chat"
-    return ReplacePlan(ent, utils.get_peer_id(ent), name, list(rules), await _count(client, ent))
+    return ReplacePlan(ent, utils.get_peer_id(ent), chat_name(ent), list(rules), await _count(client, ent))
 
 
 def _foreign(plan: ReplacePlan, msg) -> bool:

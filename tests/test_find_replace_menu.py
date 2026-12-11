@@ -16,6 +16,7 @@ EXAMPLE = 'Keyword:\n1. @rk09444 replace with "@lovebirds25"\n2. 01631275156 rep
 class FakeBot:
     def __init__(self):
         self.h = {}
+        self.func = {}            # the event filter (func=...) of every handler
 
     def on(self, spec):
         # real telethon event builders (a stubbed telethon returns ("cb"|"nm", kwargs) tuples)
@@ -23,6 +24,7 @@ class FakeBot:
 
         def deco(fn):
             self.h[key] = fn
+            self.func[key] = getattr(spec, "func", None)
             return fn
         return deco
 
@@ -85,6 +87,7 @@ def make(texts=("Order @rk09444 now call 01631275156", "nothing here", "@rk09444
     app = types.SimpleNamespace(runtime=rt, forwarder=FW(client), pipeline=None)
     bot = FakeBot()
     bot_menus.register_bot_menus(app, bot, lambda uid: uid == 1)
+    make.bot = bot
     return client, bot.h["cb"], bot.h["nm"]
 
 
@@ -124,7 +127,7 @@ def test_find_replace_has_its_own_tab_not_a_forward_button():
     assert b"m:frep" not in data(ev)                    # it moved to the home tab
     ev = Ev(b"m:xr")
     run(cb(ev))
-    assert b"m:xra" in data(ev) and b"m:frep" in data(ev)      # add rules / one-time rules
+    assert b"m:xca" in data(ev) and b"m:frep" in data(ev)      # add chat URL / one-time rules
 
 
 def test_full_flow_count_then_replace():
@@ -182,7 +185,7 @@ def test_cancel_drops_the_plan_and_stale_plans_expire(monkeypatch):
     run(nm(Ev(text="@rk09444 => @new1")))
     ev = Ev(b"m:frepx")                                           # Cancel on the confirmation screen
     run(cb(ev))
-    assert "saved rule" in ev.out[0][1]                  # back on the Find & replace tab
+    assert "chat(s)" in ev.out[0][1]                  # back on the Find & replace tab
     ev = Ev(b"m:frepy")
     run(cb(ev))
     assert "expired" in ev.out[0][1] and client.edits == []

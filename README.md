@@ -18,7 +18,7 @@ top comments as replies under the post.
   unfinished links only (no re-sending the file, nothing posted twice)
 - **Runs in the background:** `python3 run.py --background`, with `--status` / `--stop`
 - **Duplicate protection** (SQLite job history; `.dl -f` forces a re-post)
-- **Find & replace:** give it a chat + keywords (`@old => @new`, `number =>` to remove) and it edits every matching message of that chat (see below)
+- **Find & replace:** save any number of chats (URLs), each with its own keywords (`@old => @new`, `number =>` to remove), and it edits every matching message of that chat (see below)
 - Batch mode: `.json` / `.txt` files with URLs + live dashboard
 - Status/failure notifications go to your **control bot chat** (press /start in the bot once); Saved Messages is the fallback
 - Admin-only control bot (auto mode, stats, restart); loop protection so the bot never re-processes its own posts
@@ -324,20 +324,46 @@ The account in `SESSION_STRING` (or the session file) is the **primary** one. An
 
 ## 🔎 Find & replace in a chat (control bot → 🏠 main menu → 🔎 Find & Replace)
 
-Find & Replace now has **its own tab on the main menu** with a **saved rule list** (keywords, @names, numbers, URLs):
+Find & Replace has **its own tab on the main menu**. You keep a list of **chats (URLs)** and **every chat has its own,
+separate rules** (keywords, @names, numbers, URLs) - the rules of one chat never run in another chat.
+
+**Home (list of chats)**
 
 | Button | Does |
 |---|---|
-| ➕ Add rules | one rule per line, several at once (`@old => @new`, `https://t.me/oldch => https://t.me/newch`, `01631275156 =>`). A keyword already in the list just gets the new replacement |
-| tap a rule | switch it ✅ ON / ⏸ OFF (OFF rules stay in the list but are skipped) |
-| ✏️ / 🗑 | edit / delete one rule · `🧹 Clear` deletes all (asks first) · `☑️ All ON` / `⏸ All OFF` |
-| ▶️ Run (n) | runs every ON rule in a chat (send a link / @username, or tap **Same chat as last time**) → *Count only* or *Replace now* |
+| ➕ Add chat URL | send one or **several** chats at once. A link / @username line starts a chat, the lines below it are **that chat's rules** (rules are optional - add them later) |
+| tap a chat | opens its own rule list |
+| ▶️ Run all (n) | goes through every chat that has at least one rule ON, each with its own rules → *Count only* or *Replace now* |
 | ✍️ One-time rules | the old flow: chat + rules typed once, not saved |
 
-The list is saved in Saved Messages (tag `#zeba_frrules`, survives redeploys) and in the database. URL keywords match with or
-without `http(s)://` / `www.` (`t.me/old` does not touch `t.me/older`); removing a URL removes the whole link.
+Example for ➕ Add chat URL (one message, two chats, separate rules):
 
+```
+https://t.me/zdzim/1
+@rk09444 => @lovebirds25
+01631275156 =>
+https://t.me/otherchannel/5
+@oldname => @newname
+```
 
+**Inside a chat**
+
+| Button | Does |
+|---|---|
+| ➕ Add rules | one rule per line, several at once (`@old => @new`, `https://t.me/oldch => https://t.me/newch`, `01631275156 =>`). A keyword already in this chat's list just gets the new replacement |
+| tap a rule | switch it ✅ ON / ⏸ OFF (OFF rules stay in the list but are skipped) |
+| ✏️ / 🗑 | edit / delete one rule · `🧹 Clear` deletes all rules of the chat (asks first) · `☑️ All ON` / `⏸ All OFF` |
+| ▶️ Run (n) | runs the ON rules of **this chat** right away (no need to send the link again) → *Count only* or *Replace now* |
+| 🔗 Change chat / 🗑 Remove chat | give the rules another chat link (rules stay) / remove the chat with its rules |
+
+The chat (a message link such as `https://t.me/zdzim/1`, a `t.me` link or `@username`) can be sent with or without the
+Telegram link preview - the bot answers either way. The same chat written in different ways (`@zdzim`, `t.me/zdzim/55`)
+is one chat, never added twice. Up to 30 chats, 30 rules each.
+
+The list is saved in Saved Messages (tag `#zeba_frrules`, split into several small messages when it is long; survives
+redeploys) and in the database. A list saved by an older version (one rule list + the last chat) is converted into one
+chat automatically. URL keywords match with or without `http(s)://` / `www.` (`t.me/old` does not touch `t.me/older`);
+removing a URL removes the whole link.
 
 Fixes old posts in bulk: give the bot a chat and a list of keywords, and every message of that chat (text or media caption)
 that contains a keyword is **edited in place**.
