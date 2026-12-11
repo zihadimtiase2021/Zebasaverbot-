@@ -44,7 +44,9 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
     plans: dict[int, dict] = {}    # admin id -> bulk delete waiting for the confirmation {"plan", "client", "back"}
     sel: dict[int, int] = {}       # admin id -> user id of the account whose Forward screens are shown
     running: dict[int, dict] = {}  # admin id -> bulk delete that is running now {"stop": bool}
-    PLAN_TTL = 600                 # seconds a bulk delete confirmation stays valid
+    rplans: dict[int, dict] = {}   # admin id -> find & replace waiting for the confirmation {"plan", "client", "back", "ts"}
+    rrunning: dict[int, dict] = {}  # admin id -> find & replace that is running now {"stop": bool}
+    PLAN_TTL = 600                 # seconds a bulk delete / find & replace confirmation stays valid
     app._menu_pending = pending    # find edit (edit_cmds) clears a half-finished prompt of the same admin
     who: contextvars.ContextVar[int] = contextvars.ContextVar("zeba_menu_admin", default=0)
 
@@ -211,6 +213,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
         who_row = [[B(f"👤 Account: {fw_entry()[1][:24]}  ▸ change", b"m:fac")]] if many else []
         return txt, who_row + rows + extra + [
             [B("➕ Add route", b"m:fa"), B("🗑 Bulk delete", b"m:bdl")],
+            [B("🔎 Find & replace", b"m:frep")],
             [B(f"🔗 Remove links: {ON(fw.strip_links)}", b"m:fk"), B(f"🚫 Ban words ({len(fw.bans)})", b"m:bn")],
             MAIN]
 
@@ -388,19 +391,64 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                                               "or <code>250</code>."),
         "BD_START": ui.head("🗑", "Bulk delete") + "\n" + ui.step(1, 2, "send the link of the <b>first</b> (oldest) message "
                     "to delete, e.g. <code>https://t.me/c/2940625991/2236</code>"),
+        "FR_CHAT": ui.head("🔎", "Find &amp; replace") + "\n" + ui.step(1, 2, "send the <b>chat</b> whose messages should be "
+                    "changed: any message link of it (e.g. <code>https://t.me/zdzim/1</code>) or its <code>@username</code>.\n"
+                    "The number in the link does not matter - <b>every</b> message of the chat is checked."),
         "FWD_SRC": ui.head("📤", "Add route") + "\n" + ui.step(1, 2, "send the <b>source</b> chat "
                     "(<code>@username</code>, link or id).\n"
                     "🧵 For one topic of a forum group add <code>/topic</code>, e.g. <code>-1001234567890/119</code>."),
     }
     BACKS = {"WM_TEXT": b"m:wm", "WM_TEXT_COLOR": b"m:wm", "WM_BG_COLOR": b"m:wm", "TARGET": b"m:set",
              "FWD_SRC": b"m:fw", "FWD_DST": b"m:fw", "BAN": b"m:bn",
-             "BD_START": b"m:fw", "BD_END": b"m:fw"}
+             "BD_START": b"m:fw", "BD_END": b"m:fw", "FR_CHAT": b"m:fw", "FR_RULES": b"m:fw"}
+
+    def fr_rules_prompt() -> str:
+        return (ui.head("🔎", "Find &amp; replace") + "\n" + ui.step(2, 2, "send the <b>rules</b>, one per line:") + "\n"
+                "<code>@old_name =&gt; @new_name</code>\n"
+                "<code>01631275156 =&gt;</code>  <i>(nothing after the arrow = remove it)</i>\n"
+                "<code>@old replace with \"@new\"</code>  <i>(also works)</i>\n\n"
+                + ui.hint("Rules run in this order · capital / small letters do not matter · a @name matches only the "
+                          "whole name (and its t.me link) · a number only the whole number: another spelling of the "
+                          "same number needs its own rule.") + "\n"
+                f"👤 Account: <b>{html.escape(fw_entry()[1])}</b> — it must be the one that posted the messages, "
+                "or an admin who may edit them (change it in the Forward menu).")
 
     async def home(event, back: bytes, note: str = "") -> None:
         """After a typed value: confirmation + the screen the person came from, as a new message."""
         if note:
             await event.respond(note)
         await put(event, screen_for(back), edit=False)
+
+    async def frun(event, st: dict, dry: bool) -> None:
+        """Find & replace: scan the chat (and edit unless `dry`) with a live progress line and a Stop button."""
+        from unified_services import find_replace
+        uid, plan = event.sender_id, st["plan"]
+        run = rrunning[uid] = {"stop": False}
+        stop_btn = [[B("⏹ Stop", b"m:freps")]]
+        title = "Counting…" if dry else "Replacing…"
+        await event.edit(ui.head("⏳", title, f"chat <b>{html.escape(plan.name)}</b>"), buttons=stop_btn)
+        last_edit = [0.0]
+
+        async def progress(res):
+            if time.time() - last_edit[0] < 3:      # editing on every message would earn a FloodWait
+                return
+            last_edit[0] = time.time()
+            line = (f"{res.scanned}/{plan.total}" if plan.total else str(res.scanned)) + f" scanned · 🎯 {res.matched} found"
+            if not dry:
+                line += f" · ✏️ {res.edited} edited"
+            await event.edit(ui.head("⏳", title, f"<code>{ui.bar(res.scanned, plan.total or res.scanned)}</code>\n{line}"),
+                             buttons=stop_btn)
+        try:
+            res = await find_replace.run(st["client"], plan, dry_run=dry, progress=progress,
+                                         should_stop=lambda: run["stop"])
+        finally:
+            rrunning.pop(uid, None)
+        rows = [ui.nav_row(b"m:fw", back_label="🔁 Forward menu")]
+        if dry and res.matched:                     # the same plan can be started for real right away
+            st["ts"] = time.time()
+            rplans[uid] = st
+            rows.insert(0, [B(f"✏️ Replace now ({res.matched})", b"m:frepy")])
+        await event.edit(res.text(), buttons=rows)
 
     app._wm_screen = s_wm  # used by /wm (plain) in control_bot
     SCREENS = {b"m:wm": s_wm, b"m:set": s_settings, b"m:fw": s_forward, b"m:bn": s_bans}
@@ -431,6 +479,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 return await put(event, s_forward())
             if a == "cancel":
                 plans.pop(event.sender_id, None)
+                rplans.pop(event.sender_id, None)
                 ch = choices.pop(event.sender_id, None) or {}
                 back = pending.pop(event.sender_id, {}).get("back") or ch.get("back", b"m:wm")
                 return await put(event, screen_for(back))
@@ -648,6 +697,32 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 finally:
                     running.pop(event.sender_id, None)
                 return await event.edit(res.text(), buttons=[ui.nav_row(b"m:fw", back_label="🔁 Forward menu")])
+            if a == "frep":    # Find & replace: step 1
+                plans.pop(event.sender_id, None)
+                rplans.pop(event.sender_id, None)
+                choices.pop(event.sender_id, None)
+                if getattr(fwd(), "userbot", None) is None:
+                    return await event.answer("The account is not running.", alert=True)
+                return await ask(event, "FR_CHAT", PROMPTS["FR_CHAT"], b"m:fw")
+            if a in ("frepc", "frepy"):   # Find & replace: count only / replace now
+                st = rplans.get(event.sender_id)
+                if st is None or time.time() - st.get("ts", 0) > PLAN_TTL:
+                    rplans.pop(event.sender_id, None)
+                    return await event.answer("This confirmation expired - start Find & replace again.", alert=True)
+                if event.sender_id in rrunning:
+                    return await event.answer("Find & replace is already running - stop it first.", alert=True)
+                if a == "frepy":
+                    rplans.pop(event.sender_id, None)
+                return await frun(event, st, dry=(a == "frepc"))
+            if a == "frepx":    # Find & replace: cancelled on the confirmation screen -> back to the Forward menu
+                rplans.pop(event.sender_id, None)
+                return await put(event, s_forward())
+            if a == "freps":    # Find & replace: stop the running run
+                run = rrunning.get(event.sender_id)
+                if run is None:
+                    return await event.answer("Nothing is running.", alert=True)
+                run["stop"] = True
+                return await event.answer("Stopping after the current message…")
             if a == "fk":
                 fw = fwd()
                 await fw._cmd_fwd("links off" if fw.strip_links else "links on")
@@ -762,6 +837,19 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 plans[event.sender_id] = {"plan": plan, "client": client, "back": back, "ts": time.time()}
                 return await event.respond(plan.summary(), buttons=[
                     ui.confirm_row(f"🗑 Yes, delete {plan.total}", b"m:bdy", b"m:cancel")])
+            if kind == "FR_CHAT":
+                from unified_services import find_replace
+                await find_replace.resolve_chat(fwd().userbot, val)      # a bad / unknown chat is refused now
+                pending[event.sender_id] = {"kind": "FR_RULES", "back": back, "chat": val}
+                return await event.respond(fr_rules_prompt(), buttons=[ui.cancel_row()])
+            if kind == "FR_RULES":
+                from unified_services import find_replace
+                rules = find_replace.parse_rules(event.raw_text)
+                client = fwd().userbot
+                plan = await find_replace.make_plan(client, st["chat"], rules)
+                rplans[event.sender_id] = {"plan": plan, "client": client, "back": back, "ts": time.time()}
+                return await event.respond(plan.summary(), buttons=[
+                    [B("🔍 Count only", b"m:frepc"), B("✏️ Replace now", b"m:frepy")], ui.cancel_row(b"m:frepx")])
             if kind == "FWD_SRC":
                 pending[event.sender_id] = {"kind": "FWD_DST", "back": back, "src": val}
                 return await event.respond(ui.head("📥", "Add route") + "\n" + ui.step(2, 2, "send the <b>destination</b> chat.\n"

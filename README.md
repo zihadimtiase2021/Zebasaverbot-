@@ -18,6 +18,7 @@ top comments as replies under the post.
   unfinished links only (no re-sending the file, nothing posted twice)
 - **Runs in the background:** `python3 run.py --background`, with `--status` / `--stop`
 - **Duplicate protection** (SQLite job history; `.dl -f` forces a re-post)
+- **Find & replace:** give it a chat + keywords (`@old => @new`, `number =>` to remove) and it edits every matching message of that chat (see below)
 - Batch mode: `.json` / `.txt` files with URLs + live dashboard
 - Status/failure notifications go to your **control bot chat** (press /start in the bot once); Saved Messages is the fallback
 - Admin-only control bot (auto mode, stats, restart); loop protection so the bot never re-processes its own posts
@@ -320,6 +321,36 @@ The account in `SESSION_STRING` (or the session file) is the **primary** one. An
   skipped, FloodWait is waited out, and a range is capped at 20,000 ids. While it runs the message shows a
   **⏹ Stop** button (what was already deleted stays deleted); only one bulk delete runs per admin, and an unconfirmed
   confirmation screen expires after 10 minutes.
+
+## 🔎 Find & replace in a chat (control bot → 🔁 Forward → 🔎 Find & replace)
+
+Fixes old posts in bulk: give the bot a chat and a list of keywords, and every message of that chat (text or media caption)
+that contains a keyword is **edited in place**.
+
+1. Send the chat: any message link of it (`https://t.me/zdzim/1`) or `@username`. The number in the link does not matter - the
+   **whole chat** is checked, oldest message first.
+2. Send the rules, one per line (numbering and a `Keyword:` heading line are ignored):
+   ```
+   @rk09444 => @lovebirds25
+   01631275156 =>
+   ```
+   `=>`, `->`, `→`, `|` and `replace with` all work as the arrow, quotes are optional (`01631275156 replace with ""`).
+   Nothing after the arrow (or a line without an arrow) **removes** the keyword - together with the space or the whole line it leaves empty.
+3. Tap **🔍 Count only** to see how many messages would change (plus examples, nothing is edited), then **✏️ Replace now**.
+   A live progress line has a **⏹ Stop** button; what was already edited stays edited.
+
+How it matches:
+* capital / small letters do not matter; rules run in the order given;
+* a `@name` matches only the whole name (`@rk09444` leaves `@rk094441` and `mail@rk09444` alone) and, for name → name or removal,
+  also its `t.me/name` / `telegram.me/name` / `tg://resolve?domain=name` links, including the address behind a hidden link;
+* a number matches only the whole number, so another spelling (`+8801631275156`, `016-3127-5156`) needs its own rule;
+* words and phrases never match inside a longer word (`cat` does not touch `concatenate`);
+* bold / italic / links / spoilers are kept; a text-only message that would end up empty is left as it is.
+
+Telegram only lets an account edit **its own** messages (or any message when it is an admin with the "Edit messages" right), so
+pick the account that posted them (👤 Account in the Forward menu). Refused messages are counted; if the first 25 are all refused
+the run stops with a hint. Very old messages in groups can be past Telegram's edit time limit (counted as "too old").
+Running it again is safe: fixed messages no longer contain the keyword.
 
 ### Production hardening notes
 * Every Saved Messages writer (settings `#zeba_config`, ledger `#zeba_fwd_ledger`, account state `#zeba_state`) waits out a
