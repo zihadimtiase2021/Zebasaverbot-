@@ -36,8 +36,8 @@ class WebPage: ...
 WebPage.__name__ = "MessageMediaWebPage"
 
 
-def msg(id, text="", ents=None, media=None):
-    return types.SimpleNamespace(id=id, raw_text=text, entities=ents or [], media=media)
+def msg(id, text="", ents=None, media=None, **kw):
+    return types.SimpleNamespace(id=id, raw_text=text, entities=ents or [], media=media, **kw)
 
 
 class Client:
@@ -216,3 +216,39 @@ def test_result_text_is_html_safe():
     txt = r.text()
     assert "&lt;b&gt;a&lt;/b&gt;" in txt and "<b>a</b>" not in txt.replace("<b>Count finished</b>", "")
     assert Rule("a1", "").deletes
+
+
+# ---------------------------------------------------------------------------------------------- other people's messages
+def test_group_messages_of_others_are_skipped_without_a_request_and_do_not_stop_the_run():
+    """In a group only own messages can be edited: no request (so no pause / FloodWait) is wasted on the others, and
+    thirty of them in a row must not end the run before the own ones are reached."""
+    others = [msg(i, "Order @rk09444", out=False, sender_id=777) for i in range(1, 31)]
+    own = [msg(31, "Order @rk09444 now", out=True, sender_id=1), msg(32, "x @rk09444", out=True, sender_id=1)]
+    cl = Client(others + own)
+    res = run(fr.run(cl, plan(32), pause=0))
+    assert [e.id for e in cl.edits] == [31, 32]
+    assert (res.matched, res.edited, res.denied, res.note) == (32, 2, 30, "")
+
+
+def test_dry_run_already_tells_how_many_cannot_be_edited():
+    cl = Client([msg(1, "@rk09444", out=False, sender_id=777), msg(2, "@rk09444", out=True, sender_id=1)])
+    res = run(fr.run(cl, plan(2), dry_run=True, pause=0))
+    assert (res.matched, res.denied, cl.edits) == (2, 1, []) and "not allowed: 1" in res.text()
+
+
+def test_channels_and_unknown_authors_are_always_tried():
+    chan = types.SimpleNamespace(**{**vars(Ent(2940625991, "zdzim", "Zdzim")), "broadcast": True})
+    pl = fr.ReplacePlan(chan, -1002940625991, "Zdzim", RULES, 2)
+    cl = Client([msg(1, "@rk09444", out=False, sender_id=777), msg(2, "@rk09444 x")])
+    res = run(fr.run(cl, pl, pause=0))
+    assert [e.id for e in cl.edits] == [1, 2] and res.denied == 0
+    # a group's anonymous admin posts as the chat itself -> tried as well
+    cl = Client([msg(1, "@rk09444 x", out=False, sender_id=-1002940625991)])
+    run(fr.run(cl, plan(1), pause=0))
+    assert [e.id for e in cl.edits] == [1]
+
+
+def test_nothing_editable_at_all_ends_with_the_hint():
+    cl = Client([msg(i, "@rk09444 x", out=False, sender_id=777) for i in range(1, 4)])
+    res = run(fr.run(cl, plan(3), pause=0))
+    assert cl.edits == [] and res.edited == 0 and "Pick the account" in res.note

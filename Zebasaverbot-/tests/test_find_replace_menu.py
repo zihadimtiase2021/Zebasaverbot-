@@ -18,8 +18,11 @@ class FakeBot:
         self.h = {}
 
     def on(self, spec):
+        # real telethon event builders (a stubbed telethon returns ("cb"|"nm", kwargs) tuples)
+        key = spec[0] if isinstance(spec, tuple) else ("cb" if type(spec).__name__ == "CallbackQuery" else "nm")
+
         def deco(fn):
-            self.h[spec[0]] = fn
+            self.h[key] = fn
             return fn
         return deco
 
@@ -98,8 +101,13 @@ def fast(monkeypatch):
     monkeypatch.setattr(fr.utils, "get_display_name", lambda e: e.title)
 
 
+def _data(btn):
+    """callback data of a button: a (text, data) tuple with a stubbed telethon, a KeyboardButtonCallback with the real one"""
+    return btn[1] if isinstance(btn, tuple) else getattr(btn, "data", None) or btn.type.data
+
+
 def data(ev, i=0):
-    return [d for row in ev.out[i][2] for _t, d in row]
+    return [_data(b) for row in ev.out[i][2] for b in row]
 
 
 def start(cb, nm):
@@ -133,7 +141,7 @@ def test_full_flow_count_then_replace():
     run(cb(ev))
     last = ev.out[-1]
     assert "Count finished" in last[1] and "<b>2</b>" in last[1] and client.edits == []
-    assert b"m:frepy" in [d for row in last[2] for _t, d in row]     # can be started for real from here
+    assert b"m:frepy" in [_data(b) for row in last[2] for b in row]     # can be started for real from here
 
     ev = Ev(b"m:frepy")                                             # replace now
     run(cb(ev))
@@ -193,3 +201,36 @@ def test_non_admin_is_refused_and_stop_without_run_is_harmless():
     ev = Ev(b"m:freps")
     run(cb(ev))
     assert "Nothing is running" in ev.out[0][1]
+
+
+def test_a_failed_first_edit_does_not_leave_the_run_locked():
+    """If Telegram refuses the very first 'Replacing...' edit, the next try must not say 'already running'."""
+    client, cb, nm = make()
+    start(cb, nm)
+    run(nm(Ev(text="@rk09444 => @new1")))
+
+    class Broken(Ev):
+        async def edit(self, text, buttons=None):
+            raise RuntimeError("telegram said no")
+
+    run(cb(Broken(b"m:frepc")))               # the menu logs the failure and answers; it must not keep the lock
+    ev = Ev(b"m:frepc")                       # the plan is still there (count only keeps it) and nothing is locked
+    run(cb(ev))
+    assert all("already running" not in str(o[1]) for o in ev.out)
+    assert "Count finished" in ev.out[-1][1]
+
+
+def test_result_is_sent_as_a_new_message_when_the_progress_message_cannot_be_edited():
+    client, cb, nm = make()
+    start(cb, nm)
+    run(nm(Ev(text="@rk09444 => @new1")))
+
+    class FlakyFinalEdit(Ev):
+        async def edit(self, text, buttons=None):
+            if "Count finished" in text:
+                raise RuntimeError("message not found")
+            await super().edit(text, buttons)
+
+    ev = FlakyFinalEdit(b"m:frepc")
+    run(cb(ev))
+    assert ev.out[-1][0] == "respond" and "Count finished" in ev.out[-1][1]

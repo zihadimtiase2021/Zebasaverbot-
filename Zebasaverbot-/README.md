@@ -329,7 +329,7 @@ that contains a keyword is **edited in place**.
 
 1. Send the chat: any message link of it (`https://t.me/zdzim/1`) or `@username`. The number in the link does not matter - the
    **whole chat** is checked, oldest message first.
-2. Send the rules, one per line (numbering and a `Keyword:` heading line are ignored):
+2. Send the rules, one per line (numbering and a heading line such as `Keyword:` / `Rules:` are ignored):
    ```
    @rk09444 => @lovebirds25
    01631275156 =>
@@ -343,13 +343,16 @@ How it matches:
 * capital / small letters do not matter; rules run in the order given;
 * a `@name` matches only the whole name (`@rk09444` leaves `@rk094441` and `mail@rk09444` alone) and, for name → name or removal,
   also its `t.me/name` / `telegram.me/name` / `tg://resolve?domain=name` links, including the address behind a hidden link;
-* a number matches only the whole number, so another spelling (`+8801631275156`, `016-3127-5156`) needs its own rule;
+* a number matches only the whole number (never inside a longer digit string). A phone-like number (7+ digits) is also found with
+  a space / dot / dash inside (`016-3127-5156`) and in Bangla / Arabic / Devanagari digits; a country-code spelling
+  (`+8801631275156`) is a different number and needs its own rule;
 * words and phrases never match inside a longer word (`cat` does not touch `concatenate`);
 * bold / italic / links / spoilers are kept; a text-only message that would end up empty is left as it is.
 
 Telegram only lets an account edit **its own** messages (or any message when it is an admin with the "Edit messages" right), so
-pick the account that posted them (👤 Account in the Forward menu). Refused messages are counted; if the first 25 are all refused
-the run stops with a hint. Very old messages in groups can be past Telegram's edit time limit (counted as "too old").
+pick the account that posted them (👤 Account in the Forward menu). In a group or private chat, messages posted by someone else are
+skipped without any request and counted as "not allowed" (🔍 Count only already shows how many); in a channel every message is
+tried. Refused messages are counted; if the first 25 refused requests in a row all fail the run stops with a hint. Very old messages in groups can be past Telegram's edit time limit (counted as "too old").
 Running it again is safe: fixed messages no longer contain the keyword.
 
 ### Production hardening notes

@@ -162,6 +162,15 @@ async def make_plan(client, chat_text: str, rules: list) -> ReplacePlan:
     return ReplacePlan(ent, utils.get_peer_id(ent), name, list(rules), await _count(client, ent))
 
 
+def _foreign(plan: ReplacePlan, msg) -> bool:
+    """True for a message this account certainly cannot edit: someone else posted it in a group / private chat.
+    (In a channel an admin may edit other admins' posts, so channels are always tried; an unknown author is tried too.)"""
+    if getattr(plan.chat, "broadcast", False) or getattr(msg, "out", None) is not False:
+        return False
+    sender = getattr(msg, "sender_id", None)
+    return sender is not None and sender != plan.chat_id      # a group's anonymous admin posts as the chat itself
+
+
 def _has_media(msg) -> bool:
     media = getattr(msg, "media", None)
     return media is not None and type(media).__name__ != "MessageMediaWebPage"
@@ -214,8 +223,12 @@ async def run(client, plan: ReplacePlan, *, dry_run: bool = False, progress=None
                     if not text.strip() and not _has_media(msg):
                         res.empty += 1                  # Telegram cannot make a text message empty
                     elif dry_run:
+                        if _foreign(plan, msg):
+                            res.denied += 1                 # shown before anything is edited
                         if len(res.examples) < EXAMPLES:
                             res.examples.append((message_link(plan.chat, plan.chat_id, msg.id), raw, text))
+                    elif _foreign(plan, msg):
+                        res.denied += 1                     # no request, no pause: Telegram would refuse it anyway
                     else:
                         outcome = await _edit(client, plan, msg, text, list(ents or []), res)
                         touched = True
@@ -241,6 +254,10 @@ async def run(client, plan: ReplacePlan, *, dry_run: bool = False, progress=None
                     await progress(res)
                 except Exception as exc:
                     log.debug("find/replace progress callback failed: %s", exc)
+        if res.denied and not res.edited and not res.note and not dry_run:
+            res.note = (f"nothing was edited: this account may not edit those {res.denied} message(s) (someone else posted "
+                        "them and it has no admin 'Edit messages' right). Pick the account that posted them "
+                        "(👤 Account in the Forward menu) and try again.")
     except errors.FloodWaitError as exc:
         res.note = (f"stopped: Telegram asks to wait {getattr(exc, 'seconds', '?')}s - run it again later "
                     "(messages that were fixed are not touched again)")

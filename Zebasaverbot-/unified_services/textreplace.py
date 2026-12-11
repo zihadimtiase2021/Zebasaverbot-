@@ -12,7 +12,9 @@ Matching rules (so a replace never damages other text):
 * case-insensitive;
 * a ``@handle`` matches only the whole handle (``@rk09444`` does not touch ``@rk094441`` or ``mail@rk09444``) and, for a
   handle -> handle (or removal) rule, also ``t.me/rk09444`` / ``telegram.me/..`` / ``tg://resolve?domain=..`` links;
-* a number matches only the whole number (``0163…`` is not found inside a longer digit string);
+* a number matches only the whole number (``0163…`` is not found inside a longer digit string); a phone-like number
+  (7+ digits) is also found with a space / dot / dash between digits (``0163-127-5156``) and in Bengali, Arabic or
+  Devanagari digits - a country-code spelling (``+88…``) is a different number and needs its own rule;
 * words and phrases never match in the middle of a word (``cat`` does not touch ``concatenate``, ``join now`` does not
   touch ``join nowhere``); symbols at the ends (``$$$``, ``#tag``) need no boundary;
 * rules run in the order given, each one on the result of the previous one.
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import copy
 import re
+import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -36,7 +39,8 @@ MIN_KEYWORD = 2
 
 _SEP = re.compile(r"\s*(?:=>|->|→|\|)\s*|\s+=\s+|\s+replace(?:d)?\s+with\s+", re.IGNORECASE)
 _NUMBERING = re.compile(r"^\s*\d{1,2}[.)]\s+")
-_HEADER = re.compile(r"(?i)keywords?\s*:?")
+# a heading line above the rules is not a rule: "Keyword:", "Keywords", "Rules:", "Find & replace:" ...
+_HEADER = re.compile(r"(?i)(?:keywords?\s*:?|(?:rules?|replacements?|find\s*(?:&|and)\s*replace|find|replace|list)\s*:)")
 _QUOTES = {'"': '"', "'": "'", "`": "`", "“": "”", "‘": "’", "«": "»"}
 # entity kinds Telegram detects by itself in the edited text
 _AUTO = {"MessageEntityMention", "MessageEntityHashtag", "MessageEntityCashtag", "MessageEntityBotCommand",
@@ -93,6 +97,18 @@ def parse_rules(text: str) -> list[Rule]:
 
 
 # ---------------------------------------------------------------------------------------------- matching
+MIN_FLEX_DIGITS = 7                         # a phone-like number: spelling variants are matched too
+_DIGIT_BASES = (0x30, 0x660, 0x6F0, 0x966, 0x9E6)      # latin, arabic-indic, persian, devanagari, bengali digits
+_NUM_SEP = r"[ \t\u00a0.\-]?"                          # at most one space / dot / dash between two digits
+
+
+def _flex_number(old: str) -> str:
+    """Regex for a phone-like number in any common spelling: ``01631275156`` also finds ``0163-127-5156``,
+    ``01631 275156`` and ``০১৬৩১২৭৫১৫৬``. It still must not sit inside a longer digit string."""
+    parts = ["".join(chr(b + unicodedata.digit(d)) for b in _DIGIT_BASES) for d in old]
+    return r"(?<!\d)" + _NUM_SEP.join(f"[{p}]" for p in parts) + r"(?!\d)"
+
+
 def _edges(old: str) -> tuple[str, str]:
     """Regex look-behind / look-ahead that keep a keyword from matching inside a longer word / handle / number."""
     if re.fullmatch(r"\d+", old):              # a phone number: not inside a longer digit string
@@ -118,7 +134,10 @@ class _Compiled:
         self.old, self.new = add(rule.old), add(rule.new)
         self.delete = rule.deletes
         pre, post = _edges(self.old)
-        self.text_pat = re.compile(pre + re.escape(self.old) + post, re.IGNORECASE)
+        if re.fullmatch(r"\d+", self.old) and self.old.isdecimal() and len(self.old) >= MIN_FLEX_DIGITS:
+            self.text_pat = re.compile(_flex_number(self.old))
+        else:
+            self.text_pat = re.compile(pre + re.escape(self.old) + post, re.IGNORECASE)
         self.link_pat = None
         if re.fullmatch(r"@\w+", self.old) and (self.delete or re.fullmatch(r"@\w+", self.new)):
             name = re.escape(self.old[1:])

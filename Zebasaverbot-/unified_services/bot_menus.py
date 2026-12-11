@@ -408,8 +408,8 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 "<code>01631275156 =&gt;</code>  <i>(nothing after the arrow = remove it)</i>\n"
                 "<code>@old replace with \"@new\"</code>  <i>(also works)</i>\n\n"
                 + ui.hint("Rules run in this order · capital / small letters do not matter · a @name matches only the "
-                          "whole name (and its t.me link) · a number only the whole number: another spelling of the "
-                          "same number needs its own rule.") + "\n"
+                          "whole name (and its t.me link) · a number only the whole number (spaces / dashes inside it and "
+                          "Bangla digits are found too, a +88 country-code spelling needs its own rule).") + "\n"
                 f"👤 Account: <b>{html.escape(fw_entry()[1])}</b> — it must be the one that posted the messages, "
                 "or an admin who may edit them (change it in the Forward menu).")
 
@@ -426,7 +426,6 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
         run = rrunning[uid] = {"stop": False}
         stop_btn = [[B("⏹ Stop", b"m:freps")]]
         title = "Counting…" if dry else "Replacing…"
-        await event.edit(ui.head("⏳", title, f"chat <b>{html.escape(plan.name)}</b>"), buttons=stop_btn)
         last_edit = [0.0]
 
         async def progress(res):
@@ -439,6 +438,8 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             await event.edit(ui.head("⏳", title, f"<code>{ui.bar(res.scanned, plan.total or res.scanned)}</code>\n{line}"),
                              buttons=stop_btn)
         try:
+            # inside the try: if even this first edit fails, the "already running" lock must not stay behind
+            await event.edit(ui.head("⏳", title, f"chat <b>{html.escape(plan.name)}</b>"), buttons=stop_btn)
             res = await find_replace.run(st["client"], plan, dry_run=dry, progress=progress,
                                          should_stop=lambda: run["stop"])
         finally:
@@ -448,7 +449,11 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             st["ts"] = time.time()
             rplans[uid] = st
             rows.insert(0, [B(f"✏️ Replace now ({res.matched})", b"m:frepy")])
-        await event.edit(res.text(), buttons=rows)
+        try:
+            await event.edit(res.text(), buttons=rows)
+        except Exception as exc:                    # the result must reach the person even if the progress message is gone
+            log.warning("find/replace: result could not replace the progress message: %s", short_error(exc))
+            await event.respond(res.text(), buttons=rows)
 
     app._wm_screen = s_wm  # used by /wm (plain) in control_bot
     SCREENS = {b"m:wm": s_wm, b"m:set": s_settings, b"m:fw": s_forward, b"m:bn": s_bans}

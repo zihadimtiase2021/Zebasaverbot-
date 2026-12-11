@@ -84,7 +84,8 @@ def test_handle_matches_whole_handle_only_and_ignores_case():
 def test_number_matches_whole_number_only():
     assert run("0163127515699 and 101631275156", "01631275156 =>")[2] == 0
     assert run("call 01631275156.", "01631275156 =>")[0] == "call."
-    assert run("call 016-3127-5156", "01631275156 =>")[2] == 0     # other spellings need their own rule
+    assert run("call 016-3127-5156", "01631275156 =>")[0] == "call"   # spaces / dashes inside the number are found too
+    assert run("call +8801631275156", "01631275156 =>")[2] == 0       # a country-code spelling needs its own rule
 
 
 def test_words_and_phrases_never_match_inside_a_word():
@@ -185,3 +186,29 @@ def test_emoji_before_the_keyword_keeps_offsets_right(monkeypatch):
         assert apply_rules("🔥 @rk09444", None, parse_rules("🔥 @rk09444 => ok"))[0] == "ok"   # emoji in a keyword
     finally:
         tr._compile.cache_clear()
+
+
+# --- number spellings, Bangla digits, heading lines ---------------------------------------------------------------
+@pytest.mark.parametrize("spelled", ["0163-127-5156", "01631 275156", "0163.127.5156", "০১৬৩১২৭৫১৫৬", "٠١٦٣١٢٧٥١٥٦"])
+def test_phone_number_spellings_are_all_found(spelled):
+    text, _, hits = run(f"call {spelled} now", "01631275156 => 01700000000")
+    assert (text, hits) == ("call 01700000000 now", 1)
+
+
+def test_bangla_digit_keyword_finds_the_latin_spelling_too():
+    assert run("a 01631275156 b ০১৬৩১২৭৫১৫৬", "০১৬৩১২৭৫১৫৬ => N")[:3:2] == ("a N b N", 2)
+
+
+def test_number_spellings_still_never_touch_a_longer_number():
+    for text in ("01631275156199", "9901631275156", "0163 1275 1561", "0163\n1275156"):
+        assert run(text, "01631275156 => N")[2] == 0, text
+
+
+def test_short_numbers_stay_strict():
+    assert run("12-3456 and 123456", "123456 => N")[:3:2] == ("12-3456 and N", 1)
+
+
+def test_heading_lines_are_not_rules():
+    for head in ("Keyword:", "Keywords", "Rules:", "rule :", "Find & replace:", "Replace:", "List:"):
+        assert parse_rules(f"{head}\n@old1 => @new1") == [Rule("@old1", "@new1")], head
+    assert parse_rules("Rules:\nContact:") == [Rule("Contact:", "")]       # only the heading words are skipped
