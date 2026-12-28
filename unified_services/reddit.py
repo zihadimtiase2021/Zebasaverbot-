@@ -52,7 +52,10 @@ def post_id(url: str) -> str | None:
 
 # ---------------------------------------------------------------- cookies
 def _session_value() -> str:
-    return settings.REDDIT_SESSION.strip().strip("'\"").removeprefix("reddit_session=").split(";")[0].strip()
+    """REDDIT_SESSION may hold just the value, `reddit_session=...`, or a whole pasted cookies.txt."""
+    raw = settings.REDDIT_SESSION.strip().strip("'\"")
+    m = re.search(r"reddit_session(?:\s|=|\\t)+([A-Za-z0-9_.%-]{20,})", raw)
+    return m.group(1) if m else raw
 
 
 def _refused(step: str, status: int, cookies: dict[str, str]) -> DownloadError:

@@ -95,3 +95,14 @@ def test_refusal_reports_cookie_state_without_the_value():
     for cookies, state in (({}, "NOT SET"), ({"reddit_session": "eyJsecret"}, "reddit_session set]")):
         msg = str(reddit._refused("post data", 403, cookies))
         assert state in msg and "HTTP 403" in msg and "eyJsecret" not in msg
+
+
+@pytest.mark.parametrize("sep", ["\t", "    ", "\\t"])
+def test_session_is_taken_from_a_pasted_cookie_file(monkeypatch, sep):
+    value = "eyJ" + "a" * 30 + ".b-c_d.e"
+    head = "# Netscape HTTP Cookie File\n"
+    other = sep.join([".reddit.com", "TRUE", "/", "TRUE", "1", "csv", "2"])
+    row = sep.join(["#HttpOnly_.reddit.com", "TRUE", "/", "TRUE", "9999999999", "reddit_session", value])
+    for raw in (head + other + "\n" + row + "\n", value, f"reddit_session={value};", f'"{value}"'):
+        monkeypatch.setattr(reddit.settings, "REDDIT_SESSION", raw)
+        assert reddit._session_value() == value
