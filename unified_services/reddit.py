@@ -51,6 +51,22 @@ def post_id(url: str) -> str | None:
 
 
 # ---------------------------------------------------------------- cookies
+def _session_value() -> str:
+    return settings.REDDIT_SESSION.strip().strip("'\"").removeprefix("reddit_session=").split(";")[0].strip()
+
+
+def _refused(step: str, status: int, cookies: dict[str, str]) -> DownloadError:
+    """Say what was refused and what was sent, never the cookie itself."""
+    value = cookies.get("reddit_session", "")
+    if not value:
+        state = "NOT SET"
+    elif not value.startswith("eyJ"):
+        state = "set, but it does not look like a reddit_session value"
+    else:
+        state = "set"
+    return DownloadError(f"{LOGIN_HINT} [{step}: HTTP {status}, reddit_session {state}]")
+
+
 def _reddit_cookie_lines(path: Path) -> list[list[str]]:
     rows = []
     for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -74,7 +90,7 @@ def build_cookies(workdir: Path) -> tuple[dict[str, str], Path | None]:
             jar = {row[5]: row[6] for row in _reddit_cookie_lines(src)}
         except OSError as exc:
             log.warning("cookies file %s unusable: %s", src, exc)
-    session = settings.REDDIT_SESSION.strip().removeprefix("reddit_session=")
+    session = _session_value()
     if session:
         jar["reddit_session"] = session
         lines.append("\t".join([".reddit.com", "TRUE", "/", "TRUE", "2147483647", "reddit_session", session]))
@@ -86,7 +102,7 @@ def build_cookies(workdir: Path) -> tuple[dict[str, str], Path | None]:
 
 
 # ---------------------------------------------------------------- network
-async def _resolve(session, url: str) -> str:
+async def _resolve(session, url: str, cookies: dict[str, str] | None = None) -> str:
     """Follow share / short link redirects, never leaving Reddit."""
     for _ in range(5):
         if post_id(url):
@@ -95,11 +111,11 @@ async def _resolve(session, url: str) -> str:
         location = resp.headers.get("location")
         if resp.status_code not in (301, 302, 303, 307, 308) or not location:
             if resp.status_code in (401, 403, 429):
-                raise DownloadError(LOGIN_HINT)
+                raise _refused("share link", resp.status_code, cookies or {})
             break
         url = urljoin(url, location)
         if "/login" in urlsplit(url).path:
-            raise DownloadError(LOGIN_HINT)
+            raise _refused("share link sent to login", resp.status_code, cookies or {})
         if not _is_reddit(url):
             break
     if post_id(url):
@@ -110,7 +126,7 @@ async def _resolve(session, url: str) -> str:
 async def _get_listing(url: str, cookies: dict[str, str]) -> list:
     try:
         async with AsyncSession(impersonate="chrome", cookies=cookies, timeout=30) as session:
-            pid = post_id(await _resolve(session, url))
+            pid = post_id(await _resolve(session, url, cookies))
             resp = await session.get(
                 f"https://www.reddit.com/comments/{pid}/.json",
                 params={"raw_json": "1", "limit": str(max(settings.MAX_COMMENTS, 1) * 2)},
@@ -124,9 +140,9 @@ async def _get_listing(url: str, cookies: dict[str, str]) -> list:
     try:
         data = resp.json()
     except ValueError:
-        raise DownloadError(LOGIN_HINT) from None
+        raise _refused("post data", resp.status_code, cookies) from None
     if not isinstance(data, list):
-        raise DownloadError(LOGIN_HINT)
+        raise _refused("post data", resp.status_code, cookies)
     return data
 
 

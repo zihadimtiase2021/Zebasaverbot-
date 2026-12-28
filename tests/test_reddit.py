@@ -89,3 +89,9 @@ def test_expired_cookies_are_not_sent(tmp_path):
     src.write_text(".reddit.com\tTRUE\t/\tTRUE\t1\ttoken_v2\told\n"
                    "#HttpOnly_.reddit.com\tTRUE\t/\tTRUE\t0\treddit_session\tfake\n")
     assert [r[5] for r in reddit._reddit_cookie_lines(src)] == ["reddit_session"]
+
+
+def test_refusal_reports_cookie_state_without_the_value():
+    for cookies, state in (({}, "NOT SET"), ({"reddit_session": "eyJsecret"}, "reddit_session set]")):
+        msg = str(reddit._refused("post data", 403, cookies))
+        assert state in msg and "HTTP 403" in msg and "eyJsecret" not in msg
