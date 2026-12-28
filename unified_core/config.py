@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     # --- Hosting (Render etc.) / webhook ---
     SESSION_STRING: str = ""           # Telegram login as text (python -m scripts.export_session) - no session file needed
     COOKIES_B64: str = ""              # base64 of a cookies.txt (Instagram/YouTube...) written to the data folder at start
+    REDDIT_SESSION: str = ""           # value of the reddit_session cookie (Reddit needs a login)
     X_ACCOUNTS: str = ""               # "user:auth_token:ct0,user2:auth_token:ct0" imported into the X account pool
     PORT: int = 0                      # set by Render/Heroku: start the HTTP server on this port
     WEBHOOK_ENABLED: bool = True

@@ -1,0 +1,91 @@
+import asyncio
+
+import pytest
+
+from unified_core.utils import extract_urls, platform_of
+from unified_services import reddit
+from unified_services.models import DownloadError, PostData
+
+SHARE = "https://www.reddit.com/r/PakistanFashionAdvice/s/PB9JcD5AwW"
+FULL = "https://www.reddit.com/r/PakistanFashionAdvice/comments/abc123/title/"
+
+
+def test_reddit_links_are_accepted():
+    for u in (SHARE, FULL, "https://redd.it/abc123", "https://v.redd.it/xyz", "https://old.reddit.com/r/a/comments/abc/"):
+        assert extract_urls(u) == [u]
+        assert platform_of(u) == "reddit"
+    assert extract_urls("https://reddit.com.evil.org/r/a") == []
+
+
+class _Resp:
+    def __init__(self, status, location=None):
+        self.status_code, self.headers = status, {"location": location} if location else {}
+
+
+class _Session:
+    def __init__(self, resp):
+        self.resp, self.asked = resp, []
+
+    async def get(self, url, **kw):
+        self.asked.append(url)
+        return self.resp
+
+
+def test_share_link_is_resolved():
+    s = _Session(_Resp(301, FULL))
+    assert reddit.post_id(asyncio.run(reddit._resolve(s, SHARE))) == "abc123"
+
+
+def test_redirect_never_leaves_reddit():
+    s = _Session(_Resp(302, "https://evil.example/x"))
+    with pytest.raises(DownloadError):
+        asyncio.run(reddit._resolve(s, SHARE))
+    assert s.asked == [SHARE]
+
+
+def test_blocked_share_link_asks_for_login():
+    with pytest.raises(DownloadError, match="REDDIT_SESSION"):
+        asyncio.run(reddit._resolve(_Session(_Resp(403)), SHARE))
+
+
+def test_gallery_keeps_post_order():
+    post = {
+        "gallery_data": {"items": [{"media_id": "b"}, {"media_id": "a"}]},
+        "media_metadata": {
+            "a": {"e": "Image", "s": {"u": "https://preview.redd.it/a.jpg?s=1"}},
+            "b": {"e": "AnimatedImage", "s": {"mp4": "https://preview.redd.it/b.gif?format=mp4"}},
+        },
+    }
+    assert [k for k, _ in reddit.media_urls(post)] == ["video", "photo"]
+
+
+def test_session_cookie_is_added(tmp_path, monkeypatch):
+    monkeypatch.setattr(reddit.settings, "REDDIT_SESSION", "tok")
+    monkeypatch.setattr(reddit.settings, "COOKIES_FILE", "")
+    jar, path = reddit.build_cookies(tmp_path)
+    assert jar["reddit_session"] == "tok" and "reddit_session\ttok" in path.read_text()
+
+
+def test_image_post_downloads_and_fills_text(tmp_path, monkeypatch):
+    async def listing(url, cookies):
+        post = {"title": "Which one?", "num_comments": 2, "url": "https://i.redd.it/x.jpg"}
+        comment = {"kind": "t1", "data": {"body": "The blue one", "author": "u1"}}
+        return [{"data": {"children": [{"data": post}]}}, {"data": {"children": [comment]}}]
+
+    async def fake_download(client, url, dest, max_bytes):
+        dest.write_bytes(b"img")
+
+    monkeypatch.setattr(reddit, "_get_listing", listing)
+    monkeypatch.setattr(reddit, "download_file", fake_download)
+    data = PostData(source_url=SHARE, platform="reddit")
+    delegate, _ = asyncio.run(reddit.fetch_reddit(SHARE, tmp_path, data, 1000))
+    assert delegate is None
+    assert [m.kind for m in data.media] == ["photo"]
+    assert data.caption == "Which one?" and data.comments[0].text == "The blue one"
+
+
+def test_expired_cookies_are_not_sent(tmp_path):
+    src = tmp_path / "c.txt"
+    src.write_text(".reddit.com\tTRUE\t/\tTRUE\t1\ttoken_v2\told\n"
+                   "#HttpOnly_.reddit.com\tTRUE\t/\tTRUE\t0\treddit_session\tfake\n")
+    assert [r[5] for r in reddit._reddit_cookie_lines(src)] == ["reddit_session"]

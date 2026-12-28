@@ -1,6 +1,6 @@
 # Zeba Saver Bot (production build)
 
-Telegram userbot that downloads media (X/Twitter, Instagram, YouTube, TikTok, Facebook, Pinterest, Threads, xHamster, t.me)
+Telegram userbot that downloads media (X/Twitter, Instagram, YouTube, TikTok, Facebook, Pinterest, Threads, Reddit, xHamster, t.me)
 from links you send, reposts it to your channel with an (optional) AI Bangla translation, and posts the source's
 top comments as replies under the post.
 
@@ -225,6 +225,8 @@ caption exactly as written (the scraped caption and AI translation are skipped f
 - Keep `.env`, `data/*.session`, `cookies.txt` and `accounts.db` private (they are git/docker-ignored).
   If an old backup was ever shared, rotate the bot token and terminate the old session in Telegram settings.
 - YouTube may require a JS runtime (Node ≥ 20 or Deno) for yt-dlp; install it if YouTube downloads fail.
+- Reddit (`reddit.com`, `/s/` share links, `redd.it`): photos, galleries, GIFs and videos. Reddit needs a login:
+  set `REDDIT_SESSION` to the `reddit_session` cookie of a logged-in browser (or put it in `cookies.txt`).
 - xHamster (`xhamster.com`, `.one`, `.desi`, `xhamster2.com` ... mirrors) is downloaded by yt-dlp. The site serves video as an HLS
   stream (`.m3u8`); yt-dlp fetches the segments and ffmpeg (bundled) joins them into an mp4, so nothing extra is needed. If it
   stops working, update yt-dlp first (`pip install -U yt-dlp`) - site extractors break regularly. For region-blocked or

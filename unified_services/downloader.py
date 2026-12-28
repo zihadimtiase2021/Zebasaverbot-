@@ -13,6 +13,7 @@ import yt_dlp
 from unified_core.config import settings
 from unified_core.utils import ffmpeg_location, platform_of, short_error
 from unified_services.models import Comment, DownloadError, MediaItem, PostData
+from unified_services.reddit import fetch_reddit
 from unified_services.telegram_source import fetch_telegram
 from unified_services.twitter import cookie_files, fetch_twitter, looks_rate_limited, mark_cooldown
 
@@ -166,12 +167,14 @@ async def _cookie_candidates(url: str, workdir: Path, data: PostData) -> list[tu
     return out or [(None, None)]
 
 
-async def _fetch_ytdlp(url: str, workdir: Path, max_bytes: int, data: PostData) -> None:
+async def _fetch_ytdlp(url: str, workdir: Path, max_bytes: int, data: PostData,
+                       cookie_file: Path | None = None) -> None:
     out_dir = workdir / "ytdlp"
     out_dir.mkdir(exist_ok=True)
 
     info, last_err = None, None
-    for account, cookies in await _cookie_candidates(url, workdir, data):
+    candidates = [(None, cookie_file)] if cookie_file else await _cookie_candidates(url, workdir, data)
+    for account, cookies in candidates:
         for fmt in (None, "best"):
             try:
                 info = await _ytdlp_run_async(url, _ytdlp_opts(out_dir, max_bytes, cookies, fmt))
@@ -225,6 +228,13 @@ async def fetch_post(url: str, workdir: Path, userbot, max_bytes: int) -> PostDa
     try:
         if platform == "telegram":
             await fetch_telegram(url, workdir, userbot, max_bytes, data)
+        elif platform == "reddit":
+            delegate, cookie_file = await fetch_reddit(url, workdir, data, max_bytes)
+            for item in data.media:
+                if item.kind == "photo":
+                    item.path = await asyncio.to_thread(_normalize_image_sync, item.path)
+            if delegate:
+                await _fetch_ytdlp(delegate, workdir, max_bytes, data, cookie_file)
         else:
             if platform == "twitter":
                 try:

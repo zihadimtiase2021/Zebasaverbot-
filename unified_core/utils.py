@@ -17,7 +17,7 @@ NOTIFY_MARK = "\u2063"
 _XHAMSTER = r"xhamster\d*\.(?:com|one|desi)|xhms\.pro|xhday\.com|xhvid\.com"
 _DOMAINS = (
     r"t\.me|telegram\.me|instagram\.com|twitter\.com|x\.com|youtube\.com|youtu\.be|"
-    r"tiktok\.com|facebook\.com|fb\.watch|pinterest\.com|pin\.it|threads\.net|threads\.com|"
+    r"tiktok\.com|facebook\.com|fb\.watch|pinterest\.com|pin\.it|threads\.net|threads\.com|reddit\.com|redd\.it|"
     + _XHAMSTER
 )
 URL_REGEX = re.compile(r"https?://(?:[a-z0-9-]+\.)*(?:" + _DOMAINS + r")/\S*", re.IGNORECASE)
@@ -32,6 +32,7 @@ _PLATFORMS = (
     ("facebook.com", "facebook"), ("fb.watch", "facebook"),
     ("pinterest.com", "pinterest"), ("pin.it", "pinterest"),
     ("threads.net", "threads"), ("threads.com", "threads"),
+    ("reddit.com", "reddit"), ("redd.it", "reddit"),
 )
 _XHAMSTER_HOST = re.compile(r"(?:^|\.)(?:" + _XHAMSTER + r")$", re.IGNORECASE)
 _TRACKING = {
