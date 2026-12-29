@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from pathlib import Path
 import uuid
 
@@ -13,14 +14,15 @@ from unified_core import x_accounts
 from unified_core.cleanup import safe_rmtree
 from unified_core.config import settings
 from unified_core.database import db
-from unified_core.utils import NOTIFY_MARK, esc, extract_urls, items_from_file, short_error, split_url_and_caption
-from unified_services import ui
+from unified_core.utils import NOTIFY_MARK, esc, extract_urls, items_from_file, platform_of, short_error, split_url_and_caption
+from unified_services import quality, ui
 from unified_services.context import App
 from unified_services.pipeline import BatchTracker, Job, JobResult
 
 log = logging.getLogger("zeba.userbot")
 
 MAX_URLS_PER_MESSAGE = 10
+QUALITY_MENU_TTL = 1800  # seconds a quality menu stays answerable
 
 
 def _render_dashboard(app: App, tracker: BatchTracker, final: bool = False) -> str:
@@ -287,6 +289,45 @@ def register_userbot_handlers(app: App) -> None:
             or await db.get_auto_global()
         )
 
+    menus: dict[tuple[int, int], dict] = {}  # (chat, menu message) -> what `.q N` downloads
+
+    async def offer_quality(chat_id: int, url: str, caption: str | None, dest: int | None) -> None:
+        """Ask which quality to download. Shown in this chat only if it is private to you (or .dlauto)."""
+        where = chat_id if chat_id == app.me_id or dest is not None else app.me_id
+        note = await userbot.send_message(where, NOTIFY_MARK + "🔎 Checking the available qualities…")
+        try:
+            title, options = await quality.probe(url)
+        except Exception as exc:
+            text = ui.fail("Failed", short_error(exc)) + f"\n<code>{esc(url)}</code>"
+            return await note.edit(NOTIFY_MARK + text, parse_mode="html")
+        now = time.monotonic()
+        for key in [k for k, m in menus.items() if now - m["at"] > QUALITY_MENU_TTL]:
+            del menus[key]
+        menus[(where, note.id)] = {"url": url, "caption": caption, "dest": dest, "options": options, "at": now}
+        await note.edit(NOTIFY_MARK + quality.menu_text(title, url, options), parse_mode="html", link_preview=False)
+
+    async def choose_quality(event, arg: str) -> None:
+        now = time.monotonic()
+        mine = [k for k, m in menus.items() if k[0] == event.chat_id and now - m["at"] <= QUALITY_MENU_TTL]
+        replied = getattr(event.message, "reply_to_msg_id", None)
+        key = (event.chat_id, replied) if replied else max(mine, key=lambda k: k[1], default=None)
+        if key not in mine:
+            return await reply(event, ui.fail("No quality menu here", "Send .dl <url> again"))
+        menu = menus[key]
+        if arg.lower() != "cancel":
+            if not arg.isdigit() or not 1 <= int(arg) <= len(menu["options"]):
+                return await reply(event, ui.usage(f".q 1-{len(menu['options'])}"))
+            option = menu["options"][int(arg) - 1]
+            job = Job(url=menu["url"], force=True, custom_caption=menu["caption"], dest_chat=menu["dest"],
+                      fmt=option.fmt)
+            if not app.queue.enqueue(job):
+                return await reply(event, "⏳ This link is already downloading.")
+        del menus[key]
+        try:
+            await userbot.delete_messages(event.chat_id, [key[1], event.id])
+        except Exception:
+            pass
+
     async def reply(event, text: str) -> None:
         text = NOTIFY_MARK + text
         for attempt in range(2):
@@ -407,6 +448,8 @@ def register_userbot_handlers(app: App) -> None:
                 return await reply(event, f"\u2705 Font added: <b>{esc(name)}</b> \u2014 use <code>.wm font {esc(name)}</code>")
             except ValueError as exc:
                 return await reply(event, f"\u274c {esc(str(exc))}")
+        if head == ".q":
+            return await choose_quality(event, cmd[len(".q"):].strip())
         if cmd == ".zstat":
             s = app.queue.snapshot()
             return await reply(
@@ -496,6 +539,9 @@ def register_userbot_handlers(app: App) -> None:
                 pass
         dest = chat_id if await db.is_dlauto_chat(chat_id) else None  # .dlauto chat: answer in the same chat
         for url in urls:
+            if platform_of(url) == "generic":  # other websites: let the person pick the size first
+                _spawn(offer_quality(chat_id, url, caption, dest))
+                continue
             if not app.queue.enqueue(Job(url=url, force=force, custom_caption=caption, dest_chat=dest)):
                 log.info("already queued: %s", url)
 

@@ -225,7 +225,7 @@ async def _fetch_ytdlp(url: str, workdir: Path, max_bytes: int, data: PostData,
             data.media.append(MediaItem(p, "photo"))
 
 
-async def _fetch_generic(url: str, workdir: Path, max_bytes: int, data: PostData) -> None:
+async def _fetch_generic(url: str, workdir: Path, max_bytes: int, data: PostData, fmt: str | None = None) -> None:
     """yt-dlp first (it knows many sites and players); if it finds nothing, look for a stream in the page."""
     await check_public(url)
     extra = {
@@ -233,6 +233,8 @@ async def _fetch_generic(url: str, workdir: Path, max_bytes: int, data: PostData
         "match_filter": yt_dlp.utils.match_filter_func("!is_live"),  # a live stream would never end
         "extractor_args": {"generic": {"impersonate": [""]}},  # many sites refuse non-browser clients
     }
+    if fmt:
+        extra["format"] = fmt  # picked from the quality menu
     try:
         await _fetch_ytdlp(url, workdir, max_bytes, data, extra=extra)
     except DownloadError as exc:
@@ -255,7 +257,7 @@ async def _fetch_generic(url: str, workdir: Path, max_bytes: int, data: PostData
     raise error
 
 
-async def fetch_post(url: str, workdir: Path, userbot, max_bytes: int) -> PostData:
+async def fetch_post(url: str, workdir: Path, userbot, max_bytes: int, fmt: str | None = None) -> PostData:
     platform = platform_of(url)
     data = PostData(source_url=url, platform=platform)
 
@@ -270,7 +272,7 @@ async def fetch_post(url: str, workdir: Path, userbot, max_bytes: int) -> PostDa
             if delegate:
                 await _fetch_ytdlp(delegate, workdir, max_bytes, data, cookie_file)
         elif platform == "generic":
-            await _fetch_generic(url, workdir, max_bytes, data)
+            await _fetch_generic(url, workdir, max_bytes, data, fmt)
         else:
             if platform == "twitter":
                 try:

@@ -81,6 +81,7 @@ class Job:
     batch_id: int | None = None        # persisted batch this job belongs to (resume after restart)
     item_idx: int | None = None
     dest_chat: int | None = None      # .dlauto chat: post the result into this chat instead of the channel
+    fmt: str | None = None            # quality chosen from the menu (other websites)
 
 
 # ---------------------------------------------------------------- pipeline
@@ -192,7 +193,8 @@ class Pipeline:
         handed_off = False
         try:
             job.step = "Downloading media"
-            data = await fetch_post(job.url, workdir, self.userbot, self.max_bytes)
+            data = await fetch_post(job.url, workdir, self.userbot, self.max_bytes,
+                                    **({"fmt": job.fmt} if job.fmt else {}))
             if watermark.is_active(settings, "url"):
                 job.step = "Adding watermark"
                 for item in data.media:
