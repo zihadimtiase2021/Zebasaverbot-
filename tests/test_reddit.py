@@ -72,11 +72,13 @@ def test_image_post_downloads_and_fills_text(tmp_path, monkeypatch):
         comment = {"kind": "t1", "data": {"body": "The blue one", "author": "u1"}}
         return [{"data": {"children": [{"data": post}]}}, {"data": {"children": [comment]}}]
 
-    async def fake_download(client, url, dest, max_bytes):
-        dest.write_bytes(b"img")
+    async def fake_download(session, url, stem, max_bytes):
+        path = stem.with_suffix(".jpg")
+        path.write_bytes(b"img")
+        return path
 
     monkeypatch.setattr(reddit, "_get_listing", listing)
-    monkeypatch.setattr(reddit, "download_file", fake_download)
+    monkeypatch.setattr(reddit, "_download_one", fake_download)
     data = PostData(source_url=SHARE, platform="reddit")
     delegate, _ = asyncio.run(reddit.fetch_reddit(SHARE, tmp_path, data, 1000))
     assert delegate is None
@@ -106,3 +108,46 @@ def test_session_is_taken_from_a_pasted_cookie_file(monkeypatch, sep):
     for raw in (head + other + "\n" + row + "\n", value, f"reddit_session={value};", f'"{value}"'):
         monkeypatch.setattr(reddit.settings, "REDDIT_SESSION", raw)
         assert reddit._session_value() == value
+
+
+def test_real_download_album_gif_fallback_and_html(tmp_path):
+    """Against a local server: type decides the file name, bad address falls back, gif becomes mp4."""
+    import io
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from PIL import Image
+
+    def picture(fmt):
+        buf = io.BytesIO()
+        frames = [Image.new("RGB", (31, 21), c) for c in ("red", "blue")]
+        frames[0].save(buf, fmt, **({"save_all": True, "append_images": frames[1:]} if fmt == "GIF" else {}))
+        return buf.getvalue()
+
+    files = {"/a.jpg": ("image/jpeg", picture("JPEG")), "/b.gif": ("image/gif", picture("GIF")),
+             "/page.jpg": ("text/html", b"<html>")}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            ctype, body = files[self.path]
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        data = PostData(source_url=SHARE, platform="reddit")
+        items = [("photo", [base + "/page.jpg", base + "/a.jpg"]), ("photo", [base + "/b.gif"])]
+        asyncio.run(reddit._download(items, tmp_path, 10**6, data))
+        assert [(m.path.suffix, m.kind) for m in data.media] == [(".jpg", "photo"), (".mp4", "video")]
+        with pytest.raises(DownloadError, match="1 of 1 files failed"):
+            asyncio.run(reddit._download([("photo", [base + "/page.jpg"])], tmp_path, 10**6, data))
+    finally:
+        server.shutdown()

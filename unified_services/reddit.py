@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import shutil
 import time
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -15,8 +16,7 @@ from urllib.parse import urljoin, urlsplit
 from curl_cffi.requests import AsyncSession
 
 from unified_core.config import settings
-from unified_core.utils import URL_REGEX, short_error
-from unified_services.http_dl import download_file, make_client
+from unified_core.utils import URL_REGEX, ffmpeg_location, short_error
 from unified_services.models import Comment, DownloadError, MediaItem, PostData
 
 log = logging.getLogger("zeba.reddit")
@@ -150,32 +150,45 @@ async def _get_listing(url: str, cookies: dict[str, str]) -> list:
 
 
 # ---------------------------------------------------------------- parsing
-def media_urls(post: dict) -> list[tuple[str, str]]:
-    """Directly downloadable (kind, url) pairs: gallery, single image or GIF. Videos are not listed here."""
+def _meta_candidates(media_id: str, item: dict) -> tuple[str, list[str]] | None:
+    """(kind, urls to try in order) for one `media_metadata` entry."""
+    source = item.get("s") or {}
+    ext = (item.get("m") or "").rpartition("/")[2].replace("jpeg", "jpg")
+    original = f"https://i.redd.it/{media_id}.{ext}" if ext else None
+    if item.get("e") == "AnimatedImage":
+        if source.get("mp4"):
+            return "video", [u for u in (source["mp4"], source.get("gif"), original) if u]
+        kind, urls = "photo", [source.get("gif"), original]
+    elif item.get("e") == "Image":
+        kind, urls = "photo", [original, source.get("u")]
+    else:
+        return None
+    urls = [u for u in urls if u]
+    return (kind, urls) if urls else None
+
+
+def media_urls(post: dict) -> list[tuple[str, list[str]]]:
+    """Gallery, single image, GIF or images inside a text post. Reddit videos are not listed here."""
     meta = post.get("media_metadata") or {}
-    gallery = (post.get("gallery_data") or {}).get("items") or []
-    out: list[tuple[str, str]] = []
-    for entry in gallery:
-        item = meta.get(entry.get("media_id")) or {}
-        source = item.get("s") or {}
-        if item.get("e") == "AnimatedImage":
-            if source.get("mp4"):
-                out.append(("video", source["mp4"]))
-            elif source.get("gif"):
-                out.append(("photo", source["gif"]))
-        elif item.get("e") == "Image" and source.get("u"):
-            out.append(("photo", source["u"]))
-    if out:
-        return out
+    gallery = [e.get("media_id") for e in (post.get("gallery_data") or {}).get("items") or []]
+    if gallery:
+        found = [_meta_candidates(i, meta.get(i) or {}) for i in gallery]
+        return [f for f in found if f]
 
     url = post.get("url_overridden_by_dest") or post.get("url") or ""
-    if _host(url) in _IMAGE_HOSTS and _FILE_EXT.search(urlsplit(url).path):
-        images = (post.get("preview") or {}).get("images") or [{}]
-        mp4 = (((images[0].get("variants") or {}).get("mp4") or {}).get("source") or {}).get("url")
-        if url.lower().split("?")[0].endswith(".gif") and mp4:
-            return [("video", mp4)]
-        return [("video" if urlsplit(url).path.lower().endswith(".mp4") else "photo", url)]
-    return []
+    path = urlsplit(url).path.lower()
+    if _host(url) in _IMAGE_HOSTS and _FILE_EXT.search(path):
+        preview = ((post.get("preview") or {}).get("images") or [{}])[0]
+        still = (preview.get("source") or {}).get("url")
+        mp4 = (((preview.get("variants") or {}).get("mp4") or {}).get("source") or {}).get("url")
+        if path.endswith(".gif"):
+            return [("video", [mp4, url])] if mp4 else [("photo", [url])]
+        if path.endswith(".mp4"):
+            return [("video", [url])]
+        return [("photo", [u for u in (url, still) if u])]
+
+    found = [_meta_candidates(i, m) for i, m in meta.items()]  # images embedded in a text post
+    return [f for f in found if f]
 
 
 def _has_reddit_video(post: dict) -> bool:
@@ -211,30 +224,95 @@ def _fill_text(listing: list, post: dict, data: PostData) -> None:
             break
 
 
-async def _download(items: list[tuple[str, str]], workdir: Path, max_bytes: int, data: PostData) -> None:
+_CONTENT_EXT = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif",
+                "video/mp4": ".mp4"}
+
+
+async def _download_one(session, url: str, stem: Path, max_bytes: int) -> Path:
+    """Stream one file, naming it after what the server really sent."""
+    # without this Accept header i.redd.it answers a browser with an HTML viewer page instead of the image
+    resp = await session.get(url, stream=True, headers={"Accept": "image/webp,image/*,video/*,*/*;q=0.8"})
+    dest = None
+    try:
+        ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+        ext = _CONTENT_EXT.get(ctype)
+        if resp.status_code != 200 or not ext:
+            raise DownloadError(f"{_host(url)} answered HTTP {resp.status_code} ({ctype or 'no type'})")
+        dest = stem.with_name(stem.name + ext)
+        size = 0
+        with open(dest, "wb") as fh:
+            async for chunk in resp.aiter_content():
+                size += len(chunk)
+                if size > max_bytes:
+                    raise DownloadError("File exceeds the upload size limit")
+                fh.write(chunk)
+        if not size:
+            raise DownloadError("Empty file received")
+        return dest
+    except BaseException:
+        if dest is not None:
+            dest.unlink(missing_ok=True)
+        raise
+    finally:
+        await resp.aclose()
+
+
+async def _gif_to_mp4(path: Path) -> Path:
+    """Telegram albums cannot hold a .gif file, an mp4 works. Keeps the gif if ffmpeg fails."""
+    ffmpeg = ffmpeg_location() or shutil.which("ffmpeg")  # None = the system one is on PATH
+    out = path.with_suffix(".mp4")
+    if not ffmpeg:
+        return path
+    proc = await asyncio.create_subprocess_exec(
+        ffmpeg, "-y", "-loglevel", "error", "-i", str(path), "-movflags", "faststart",
+        "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", str(out))
+    try:
+        await proc.wait()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+    if proc.returncode or not out.is_file() or not out.stat().st_size:
+        out.unlink(missing_ok=True)
+        return path
+    path.unlink(missing_ok=True)
+    return out
+
+
+async def _download(items: list[tuple[str, list[str]]], workdir: Path, max_bytes: int, data: PostData) -> None:
+    """All files or a clear failure: a post with missing pictures must not be reported as done."""
     sem = asyncio.Semaphore(4)
 
-    async def one(idx: int, kind: str, url: str) -> MediaItem | None:
-        m = _FILE_EXT.search(urlsplit(url).path)
-        dest = workdir / f"rd_{idx}{m.group(0).lower() if m else ('.mp4' if kind == 'video' else '.jpg')}"
+    async def one(session, idx: int, urls: list[str]) -> MediaItem:
+        last = "no address"
         async with sem:
-            try:
-                await download_file(client, url, dest, max_bytes)
-                return MediaItem(dest, kind)
-            except DownloadError as exc:
-                log.warning("skip media %s: %s", url, exc)
-                return None
+            for url in urls:
+                for attempt in range(2):
+                    try:
+                        path = await _download_one(session, url, workdir / f"rd_{idx}", max_bytes)
+                        if path.suffix == ".gif":
+                            path = await _gif_to_mp4(path)
+                        return MediaItem(path, "video" if path.suffix in (".mp4", ".gif") else "photo")
+                    except Exception as exc:
+                        last = short_error(exc)
+                        log.warning("reddit media %s failed: %s", url, last)
+                        if not attempt:
+                            await asyncio.sleep(1)
+        raise DownloadError(last)
 
-    async with make_client() as client:
-        results = await asyncio.gather(*(one(i, k, u) for i, (k, u) in enumerate(items)))
-    data.media.extend(r for r in results if r)
+    async with AsyncSession(impersonate="chrome", timeout=120) as session:
+        results = await asyncio.gather(*(one(session, i, u) for i, (_, u) in enumerate(items)),
+                                       return_exceptions=True)
+    failed = [r for r in results if isinstance(r, BaseException)]
+    if failed:
+        raise DownloadError(f"{len(failed)} of {len(items)} files failed: {short_error(failed[0])}")
+    data.media.extend(results)
 
 
 async def fetch_reddit(url: str, workdir: Path, data: PostData, max_bytes: int) -> tuple[str | None, Path | None]:
     """Fill `data`; returns (url still to be downloaded by yt-dlp or None, cookies.txt for it)."""
     # a bare image link needs no post lookup
     if _host(url) in _IMAGE_HOSTS:
-        await _download([("photo", url)], workdir, max_bytes, data)
+        await _download([("photo", [url])], workdir, max_bytes, data)
         return None, None
 
     cookies, cookie_file = build_cookies(workdir)
