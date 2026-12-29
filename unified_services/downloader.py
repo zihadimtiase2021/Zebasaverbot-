@@ -12,6 +12,7 @@ import yt_dlp
 
 from unified_core.config import settings
 from unified_core.utils import ffmpeg_location, platform_of, short_error
+from unified_services.generic import check_public, scan_page
 from unified_services.models import Comment, DownloadError, MediaItem, PostData
 from unified_services.reddit import fetch_reddit
 from unified_services.telegram_source import fetch_telegram
@@ -168,7 +169,7 @@ async def _cookie_candidates(url: str, workdir: Path, data: PostData) -> list[tu
 
 
 async def _fetch_ytdlp(url: str, workdir: Path, max_bytes: int, data: PostData,
-                       cookie_file: Path | None = None) -> None:
+                       cookie_file: Path | None = None, extra: dict | None = None) -> None:
     out_dir = workdir / "ytdlp"
     out_dir.mkdir(exist_ok=True)
 
@@ -177,7 +178,10 @@ async def _fetch_ytdlp(url: str, workdir: Path, max_bytes: int, data: PostData,
     for account, cookies in candidates:
         for fmt in (None, "best"):
             try:
-                info = await _ytdlp_run_async(url, _ytdlp_opts(out_dir, max_bytes, cookies, fmt))
+                opts = {**_ytdlp_opts(out_dir, max_bytes, cookies, fmt), **(extra or {})}
+                if opts.get("referer"):
+                    opts["http_headers"] = {**opts["http_headers"], "Referer": opts.pop("referer")}
+                info = await _ytdlp_run_async(url, opts)
                 if info:
                     break
             except Exception as exc:
@@ -221,6 +225,36 @@ async def _fetch_ytdlp(url: str, workdir: Path, max_bytes: int, data: PostData,
             data.media.append(MediaItem(p, "photo"))
 
 
+async def _fetch_generic(url: str, workdir: Path, max_bytes: int, data: PostData) -> None:
+    """yt-dlp first (it knows many sites and players); if it finds nothing, look for a stream in the page."""
+    await check_public(url)
+    extra = {
+        "playlist_items": "1",
+        "match_filter": yt_dlp.utils.match_filter_func("!is_live"),  # a live stream would never end
+        "extractor_args": {"generic": {"impersonate": [""]}},  # many sites refuse non-browser clients
+    }
+    try:
+        await _fetch_ytdlp(url, workdir, max_bytes, data, extra=extra)
+    except DownloadError as exc:
+        error = exc
+    else:
+        if data.media:
+            return
+        error = DownloadError("No downloadable video found on this page")
+    if "DRM" in str(error):
+        raise error  # protected video: not something we break
+    for stream in (await scan_page(url))[:3]:
+        try:
+            await check_public(stream)
+            await _fetch_ytdlp(stream, workdir, max_bytes, data, extra={**extra, "referer": url})
+        except DownloadError as exc:
+            log.info("stream on the page failed: %s", exc)
+            continue
+        if data.media:
+            return
+    raise error
+
+
 async def fetch_post(url: str, workdir: Path, userbot, max_bytes: int) -> PostData:
     platform = platform_of(url)
     data = PostData(source_url=url, platform=platform)
@@ -235,6 +269,8 @@ async def fetch_post(url: str, workdir: Path, userbot, max_bytes: int) -> PostDa
                     item.path = await asyncio.to_thread(_normalize_image_sync, item.path)
             if delegate:
                 await _fetch_ytdlp(delegate, workdir, max_bytes, data, cookie_file)
+        elif platform == "generic":
+            await _fetch_generic(url, workdir, max_bytes, data)
         else:
             if platform == "twitter":
                 try:

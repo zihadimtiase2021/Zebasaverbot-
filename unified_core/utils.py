@@ -21,6 +21,7 @@ _DOMAINS = (
     + _XHAMSTER
 )
 URL_REGEX = re.compile(r"https?://(?:[a-z0-9-]+\.)*(?:" + _DOMAINS + r")/\S*", re.IGNORECASE)
+ANY_URL_REGEX = re.compile(r"https?://[^\s<>\"]+", re.IGNORECASE)  # explicit `.dl` accepts every website
 _TRAIL = ".,;:!?)]}>'\"»"
 
 _PLATFORMS = (
@@ -42,11 +43,11 @@ _TRACKING = {
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def extract_urls(text: str, limit: int = 0) -> list[str]:
-    """Return unique supported URLs found in `text` (order preserved)."""
+def extract_urls(text: str, limit: int = 0, any_site: bool = False) -> list[str]:
+    """Return unique supported URLs (every URL with `any_site`) found in `text` (order preserved)."""
     seen: set[str] = set()
     out: list[str] = []
-    for m in URL_REGEX.finditer(text or ""):
+    for m in (ANY_URL_REGEX if any_site else URL_REGEX).finditer(text or ""):
         url = m.group(0).rstrip(_TRAIL)
         key = normalize_url(url)
         if key in seen:
@@ -56,16 +57,17 @@ def extract_urls(text: str, limit: int = 0) -> list[str]:
     return out[:limit] if limit else out
 
 
-def split_url_and_caption(text: str, limit: int = 0) -> tuple[list[str], str | None]:
+def split_url_and_caption(text: str, limit: int = 0, any_site: bool = False) -> tuple[list[str], str | None]:
     """`<url> my caption` -> ([url], "my caption").  Several links (or no text after the link) -> (urls, None)."""
-    matches = list(URL_REGEX.finditer(text or ""))
+    regex = ANY_URL_REGEX if any_site else URL_REGEX
+    matches = list(regex.finditer(text or ""))
     if not matches:
         return [], None
     first = matches[0]
     tail = (text or "")[first.end():].strip()
-    if tail and not URL_REGEX.search(tail):
+    if tail and not regex.search(tail):
         return [first.group(0).rstrip(_TRAIL)], tail
-    return extract_urls(text, limit), None
+    return extract_urls(text, limit, any_site), None
 
 
 def items_from_file(path: Path) -> list[tuple[str, str | None]]:
@@ -145,9 +147,11 @@ def normalize_url(url: str) -> str:
             return f"youtube.com/watch?v={q['v']}"
         host = "youtube.com"
 
+    # on an unknown website "?t=12" or "?s=x" may name the video itself
+    tracking = _TRACKING if URL_REGEX.match(url.strip()) else {"fbclid", "gclid"}
     query = urlencode(sorted(
         (k, v) for k, v in parse_qsl(p.query)
-        if k.lower() not in _TRACKING and not k.lower().startswith("utm_")
+        if k.lower() not in tracking and not k.lower().startswith("utm_")
     ))
     return f"{host}{path}" + (f"?{query}" if query else "")
 

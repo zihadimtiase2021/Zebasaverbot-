@@ -225,6 +225,8 @@ caption exactly as written (the scraped caption and AI translation are skipped f
 - Keep `.env`, `data/*.session`, `cookies.txt` and `accounts.db` private (they are git/docker-ignored).
   If an old backup was ever shared, rotate the bot token and terminate the old session in Telegram settings.
 - YouTube may require a JS runtime (Node ≥ 20 or Deno) for yt-dlp; install it if YouTube downloads fail.
+- Any other website: `.dl <url>` finds the video on the page, including HLS / DASH streams. DRM-protected and live
+  streams are not supported. Auto mode (`.dlauto` / `.autodl`) still reacts only to the sites listed above.
 - Reddit (`reddit.com`, `/s/` share links, `redd.it`): photos, galleries, GIFs and videos. Reddit needs a login:
   set `REDDIT_SESSION` to the `reddit_session` cookie of a logged-in browser (or put it in `cookies.txt`).
 - xHamster (`xhamster.com`, `.one`, `.desi`, `xhamster2.com` ... mirrors) is downloaded by yt-dlp. The site serves video as an HLS

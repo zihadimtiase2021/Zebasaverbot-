@@ -478,7 +478,7 @@ def register_userbot_handlers(app: App) -> None:
             rest = text[3:].strip()
             if re.match(r"-f(\s|$)", rest):
                 force, rest = True, rest[2:].strip()
-            urls, caption = split_url_and_caption(rest, MAX_URLS_PER_MESSAGE)
+            urls, caption = split_url_and_caption(rest, MAX_URLS_PER_MESSAGE, any_site=True)
             if not urls:
                 return await reply(event, ui.usage(".dl [-f] <url> [your caption]"))
         elif await auto_enabled(chat_id):
