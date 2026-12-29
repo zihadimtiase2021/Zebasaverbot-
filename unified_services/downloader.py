@@ -280,7 +280,7 @@ async def fetch_post(url: str, workdir: Path, userbot, max_bytes: int, fmt: str 
                 except DownloadError as exc:
                     log.warning("twitter source: %s", exc)
             if not data.media:
-                await _fetch_ytdlp(url, workdir, max_bytes, data)
+                await _fetch_ytdlp(url, workdir, max_bytes, data, extra={"format": fmt} if fmt else None)
 
         if not data.media:
             raise DownloadError("No downloadable media found at this URL")

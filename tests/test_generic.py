@@ -95,3 +95,53 @@ def test_dl_shows_menu_then_q_queues_the_choice(monkeypatch):
         assert deleted == [50, 7]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("count,menu", [(2, True), (1, False), (0, False)])
+def test_known_video_site_asks_only_when_there_is_a_choice(monkeypatch, count, menu):
+    from types import SimpleNamespace as NS
+
+    from unified_services import quality
+    from unified_services import userbot_handlers as uh
+
+    handlers, jobs, sent = [], [], []
+
+    class Note:
+        id = 50
+
+        async def edit(self, text, **kw):
+            sent.append(text)
+
+    class Userbot:
+        def on(self, _event):
+            return lambda f: handlers.append(f) or f
+
+        async def send_message(self, *a, **kw):
+            return Note()
+
+        async def delete_messages(self, *a):
+            pass
+
+    async def probe(url):
+        if not count:
+            raise DownloadError("no video")
+        return "Clip", [quality.Option(f"{n}p", 1, str(n)) for n in range(count)]
+
+    async def yes(*a):
+        return True
+
+    async def nothing():
+        pass
+
+    monkeypatch.setattr(uh.db, "is_dlauto_chat", yes)
+    monkeypatch.setattr(quality, "probe", probe)
+    app = NS(userbot=Userbot(), me_id=1, ignored_chats=set(), queue=NS(enqueue=lambda j: jobs.append(j) or True))
+    uh.register_userbot_handlers(app)
+
+    async def run():  # a bare link, without .dl
+        await handlers[0](NS(raw_text="https://youtu.be/abc", chat_id=1, id=7, file=None, delete=nothing,
+                             message=NS(reply_to_msg_id=None, grouped_id=None)))
+        await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+    assert bool(sent) is menu and len(jobs) == (0 if menu else 1)

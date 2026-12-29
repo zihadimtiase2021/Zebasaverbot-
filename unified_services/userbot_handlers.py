@@ -291,15 +291,23 @@ def register_userbot_handlers(app: App) -> None:
 
     menus: dict[tuple[int, int], dict] = {}  # (chat, menu message) -> what `.q N` downloads
 
-    async def offer_quality(chat_id: int, url: str, caption: str | None, dest: int | None) -> None:
+    async def offer_quality(chat_id: int, url: str, caption: str | None, dest: int | None, force: bool) -> None:
         """Ask which quality to download. Shown in this chat only if it is private to you (or .dlauto)."""
         where = chat_id if chat_id == app.me_id or dest is not None else app.me_id
         note = await userbot.send_message(where, NOTIFY_MARK + "🔎 Checking the available qualities…")
+        known = platform_of(url) != "generic"
         try:
             title, options = await quality.probe(url)
         except Exception as exc:
-            text = ui.fail("Failed", short_error(exc)) + f"\n<code>{esc(url)}</code>"
-            return await note.edit(NOTIFY_MARK + text, parse_mode="html")
+            if known:  # e.g. a photo post: nothing to choose, the normal downloader handles (or explains) it
+                log.info("no quality menu for %s: %s", url, short_error(exc))
+                options = []
+            else:
+                text = ui.fail("Failed", short_error(exc)) + f"\n<code>{esc(url)}</code>"
+                return await note.edit(NOTIFY_MARK + text, parse_mode="html")
+        if known and len(options) < 2:  # only one quality: no question to ask
+            app.queue.enqueue(Job(url=url, force=force, custom_caption=caption, dest_chat=dest))
+            return await userbot.delete_messages(where, [note.id])
         now = time.monotonic()
         for key in [k for k, m in menus.items() if now - m["at"] > QUALITY_MENU_TTL]:
             del menus[key]
@@ -539,8 +547,8 @@ def register_userbot_handlers(app: App) -> None:
                 pass
         dest = chat_id if await db.is_dlauto_chat(chat_id) else None  # .dlauto chat: answer in the same chat
         for url in urls:
-            if platform_of(url) == "generic":  # other websites: let the person pick the size first
-                _spawn(offer_quality(chat_id, url, caption, dest))
+            if platform_of(url) in quality.MENU_PLATFORMS:  # video sites: let the person pick the size first
+                _spawn(offer_quality(chat_id, url, caption, dest, force))
                 continue
             if not app.queue.enqueue(Job(url=url, force=force, custom_caption=caption, dest_chat=dest)):
                 log.info("already queued: %s", url)

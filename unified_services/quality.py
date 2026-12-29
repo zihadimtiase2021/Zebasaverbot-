@@ -14,7 +14,7 @@ import yt_dlp
 from curl_cffi.requests import AsyncSession
 
 from unified_core.config import settings
-from unified_core.utils import esc, human_size, short_error
+from unified_core.utils import esc, human_size, platform_of, short_error
 from unified_services.downloader import _ytdlp_opts
 from unified_services.generic import check_public, scan_page
 from unified_services.models import DownloadError
@@ -22,6 +22,8 @@ from unified_services.models import DownloadError
 log = logging.getLogger("zeba.quality")
 
 MAX_OPTIONS = 8
+# Sites where a link is usually a video offered in several sizes. Others (photos, albums, Telegram) download directly.
+MENU_PLATFORMS = ("generic", "youtube", "xhamster", "facebook", "tiktok")
 
 
 @dataclass
@@ -121,7 +123,7 @@ async def probe(url: str) -> tuple[str, list[Option]]:
         info, referer = await _extract(url), url
     except Exception as exc:
         info, referer, error = None, url, short_error(exc)
-    if not info and "DRM" not in error:
+    if not info and "DRM" not in error and platform_of(url) == "generic":
         for stream in (await scan_page(url))[:3]:
             try:
                 await check_public(stream)
