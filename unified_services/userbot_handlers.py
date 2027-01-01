@@ -292,9 +292,14 @@ def register_userbot_handlers(app: App) -> None:
     menus: dict[tuple[int, int], dict] = {}  # (chat, menu message) -> what `.q N` downloads
 
     async def offer_quality(chat_id: int, url: str, caption: str | None, dest: int | None, force: bool) -> None:
-        """Ask which quality to download. Shown in this chat only if it is private to you (or .dlauto)."""
-        where = chat_id if chat_id == app.me_id or dest is not None else app.me_id
-        note = await userbot.send_message(where, NOTIFY_MARK + "🔎 Checking the available qualities…")
+        """Ask which quality to download, in the chat where the link was sent."""
+        where, checking = chat_id, NOTIFY_MARK + "🔎 Checking the available qualities…"
+        try:
+            note = await userbot.send_message(where, checking)
+        except Exception as exc:  # a chat you cannot write in (someone's channel): ask in Saved Messages
+            log.warning("quality menu cannot be shown in chat %s: %s", chat_id, short_error(exc))
+            where = app.me_id
+            note = await userbot.send_message(where, checking)
         known = platform_of(url) != "generic"
         try:
             title, options = await quality.probe(url)
@@ -335,6 +340,10 @@ def register_userbot_handlers(app: App) -> None:
             await userbot.delete_messages(event.chat_id, [key[1], event.id])
         except Exception:
             pass
+
+    def control_bot_id() -> int | None:
+        head = settings.CONTROL_BOT_TOKEN.partition(":")[0]
+        return int(head) if head.isdigit() else None
 
     async def reply(event, text: str) -> None:
         text = NOTIFY_MARK + text
@@ -534,6 +543,9 @@ def register_userbot_handlers(app: App) -> None:
                 return await reply(event, ui.usage(".dl [-f] <url> [your caption]"))
         elif await auto_enabled(chat_id):
             urls = extract_urls(text, MAX_URLS_PER_MESSAGE)
+        elif chat_id == control_bot_id():
+            # links sent to your own control bot count too; not t.me ones, its menus ask for those
+            urls = [u for u in extract_urls(text, MAX_URLS_PER_MESSAGE) if platform_of(u) != "telegram"]
         else:
             return
         if not urls:

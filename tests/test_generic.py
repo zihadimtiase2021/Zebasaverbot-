@@ -145,3 +145,57 @@ def test_known_video_site_asks_only_when_there_is_a_choice(monkeypatch, count, m
 
     asyncio.run(run())
     assert bool(sent) is menu and len(jobs) == (0 if menu else 1)
+
+
+@pytest.mark.parametrize("chat,text,shown_in", [
+    (1, ".dl https://example.org/v", 1),      # Saved Messages
+    (999, "https://youtu.be/abc", 999),       # control bot chat, bare link
+    (999, "https://t.me/c/123/4", None),      # a link typed into a control bot menu
+    (-100, ".dl https://example.org/v", -100),  # any other chat
+    (-100, "https://youtu.be/abc", None),
+])
+def test_menu_appears_where_the_link_was_sent(monkeypatch, chat, text, shown_in):
+    from types import SimpleNamespace as NS
+
+    from unified_services import quality
+    from unified_services import userbot_handlers as uh
+
+    handlers, where = [], []
+
+    class Note:
+        id = 50
+
+        async def edit(self, *a, **kw):
+            pass
+
+    class Userbot:
+        def on(self, _event):
+            return lambda f: handlers.append(f) or f
+
+        async def send_message(self, chat_id, *a, **kw):
+            where.append(chat_id)
+            return Note()
+
+    async def probe(url):
+        return "Clip", [quality.Option("720p", 1, "a"), quality.Option("360p", 1, "b")]
+
+    async def no(*a):
+        return False
+
+    async def nothing():
+        pass
+
+    for name in ("is_auto_chat", "is_dlauto_chat", "get_auto_global"):
+        monkeypatch.setattr(uh.db, name, no)
+    monkeypatch.setattr(quality, "probe", probe)
+    monkeypatch.setattr(uh.settings, "CONTROL_BOT_TOKEN", "999:token")
+    app = NS(userbot=Userbot(), me_id=1, ignored_chats=set(), queue=NS(enqueue=lambda j: True))
+    uh.register_userbot_handlers(app)
+
+    async def run():
+        await handlers[0](NS(raw_text=text, chat_id=chat, id=7, file=None, delete=nothing,
+                             message=NS(reply_to_msg_id=None, grouped_id=None)))
+        await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+    assert where == ([] if shown_in is None else [shown_in])
