@@ -101,6 +101,8 @@ def register_control_bot(app: App, accounts=None) -> None:
             buttons.insert(3, [Button.inline(f"👥 Accounts ({n})", b"acc:list")])
         return text, buttons
 
+    from unified_services.quality_buttons import register_quality_buttons
+    register_quality_buttons(bot)
     from unified_services.bot_menus import register_bot_menus
     register_bot_menus(app, bot, is_admin, accounts)
     from unified_services.find_cmds import register_find_commands

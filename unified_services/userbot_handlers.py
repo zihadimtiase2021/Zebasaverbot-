@@ -15,7 +15,7 @@ from unified_core.cleanup import safe_rmtree
 from unified_core.config import settings
 from unified_core.database import db
 from unified_core.utils import NOTIFY_MARK, esc, extract_urls, items_from_file, platform_of, short_error, split_url_and_caption
-from unified_services import quality, ui
+from unified_services import quality, quality_buttons, ui
 from unified_services.context import App
 from unified_services.pipeline import BatchTracker, Job, JobResult
 
@@ -313,11 +313,22 @@ def register_userbot_handlers(app: App) -> None:
         if known and len(options) < 2:  # only one quality: no question to ask
             app.queue.enqueue(Job(url=url, force=force, custom_caption=caption, dest_chat=dest))
             return await userbot.delete_messages(where, [note.id])
+        hint = ""
+        if getattr(app, "control_bot", None) is not None:
+            menu = quality_buttons.Menu(app, url, title, options, caption, dest, time.monotonic())
+            try:
+                await quality_buttons.send(app, where, control_bot_id(), menu)
+            except Exception as exc:
+                log.warning("quality buttons unavailable: %s", short_error(exc))
+                hint = "\n\nFor buttons: @BotFather → <code>/setinline</code> → your control bot."
+            else:
+                return await userbot.delete_messages(where, [note.id])
         now = time.monotonic()
         for key in [k for k, m in menus.items() if now - m["at"] > QUALITY_MENU_TTL]:
             del menus[key]
         menus[(where, note.id)] = {"url": url, "caption": caption, "dest": dest, "options": options, "at": now}
-        await note.edit(NOTIFY_MARK + quality.menu_text(title, url, options), parse_mode="html", link_preview=False)
+        await note.edit(NOTIFY_MARK + quality.menu_text(title, url, options) + hint, parse_mode="html",
+                        link_preview=False)
 
     async def choose_quality(event, arg: str) -> None:
         now = time.monotonic()

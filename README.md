@@ -227,7 +227,8 @@ caption exactly as written (the scraped caption and AI translation are skipped f
 - YouTube may require a JS runtime (Node ≥ 20 or Deno) for yt-dlp; install it if YouTube downloads fail.
 - Any other website: `.dl <url>` finds the video on the page, including HLS / DASH streams. DRM-protected and live
   streams are not supported. The bot first lists the qualities with their size, in the chat where you sent the link (your control bot's chat works
-  too, with or without `.dl`); answer with `.q 2` to download. The same menu appears for
+  too, with or without `.dl`); tap a button to choose (outside the control bot's chat this needs inline mode: @BotFather
+  -> `/setinline`; without it the bot shows a numbered list, answered with `.q 2`). The same menu appears for
   YouTube, Facebook, TikTok and xHamster links that come in more than one quality. Auto mode (`.dlauto` / `.autodl`) still reacts only to the sites listed above.
 - Reddit (`reddit.com`, `/s/` share links, `redd.it`): photos, galleries, GIFs and videos. Reddit needs a login:
   set `REDDIT_SESSION` to the `reddit_session` cookie of a logged-in browser (or put it in `cookies.txt`).
