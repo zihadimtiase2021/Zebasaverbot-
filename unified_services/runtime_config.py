@@ -260,6 +260,53 @@ class RuntimeConfig:
         self._chan_cache = (time.time(), out)
         return out
 
+    async def list_chats(self) -> list[dict]:
+        """Channels and groups this account can post to (newest first), for the destination picker."""
+        from telethon import utils
+
+        out: list[dict] = []
+        try:
+            async for d in self.userbot.iter_dialogs(limit=400):
+                ent = d.entity
+                rights = getattr(ent, "admin_rights", None)
+                admin = getattr(ent, "creator", False) or rights is not None
+                if getattr(ent, "broadcast", False):
+                    if not (getattr(ent, "creator", False) or getattr(rights, "post_messages", False)):
+                        continue
+                    kind = "channel"
+                elif getattr(d, "is_group", False):
+                    banned = getattr(ent, "default_banned_rights", None)
+                    if getattr(ent, "left", False) or getattr(ent, "deactivated", False):
+                        continue
+                    if not admin and getattr(banned, "send_messages", False):
+                        continue
+                    kind = "forum" if getattr(ent, "forum", False) else "group"
+                else:
+                    continue
+                out.append({"id": utils.get_peer_id(ent), "name": d.name, "kind": kind})
+        except Exception as exc:
+            log.warning("could not list chats: %s", exc)
+        return out
+
+    async def list_topics(self, chat_id: int) -> list[tuple[int, str]]:
+        """[(topic id, title)] of a forum group, without General. Empty when they cannot be read."""
+        from telethon.tl import functions
+
+        from unified_core.tg import resolve_peer
+
+        # newer Telethon has the request under `messages` (peer=), older under `channels` (channel=)
+        request = getattr(functions.messages, "GetForumTopicsRequest", None)
+        arg = "peer"
+        if request is None:
+            request, arg = functions.channels.GetForumTopicsRequest, "channel"
+        try:
+            ent = await resolve_peer(self.userbot, chat_id)
+            res = await self.userbot(request(**{arg: ent}, offset_date=None, offset_id=0, offset_topic=0, limit=100))
+        except Exception as exc:
+            log.warning("could not list topics: %s", exc)
+            return []
+        return [(t.id, t.title) for t in res.topics if t.id > 1 and getattr(t, "title", None)]
+
     async def _channel(self, raw):
         """The chat behind an id / @username / link, checked for posting rights. Raises ValueError."""
         if self.app is None:

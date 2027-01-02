@@ -1195,8 +1195,10 @@ class Forwarder:
             return name
         title = ""
         try:
-            from telethon.tl.functions.channels import GetForumTopicsByIDRequest
-            res = await self.userbot(GetForumTopicsByIDRequest(channel=ent, topics=[topic]))
+            from telethon.tl import functions
+            GetForumTopicsByIDRequest = (getattr(functions.messages, "GetForumTopicsByIDRequest", None)
+                                         or functions.channels.GetForumTopicsByIDRequest)
+            res = await self.userbot(GetForumTopicsByIDRequest(ent, [topic]))
             title = str(getattr(res.topics[0], "title", "") or "")
         except Exception as exc:                    # the number alone is fine
             log.debug("topic title not available: %s", exc)

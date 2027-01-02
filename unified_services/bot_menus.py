@@ -18,7 +18,7 @@ import zlib
 
 from telethon import Button, errors, events
 
-from unified_core.utils import short_error
+from unified_core.utils import short_error, url_rule
 from unified_services import ui, watermark
 from unified_services.runtime_config import NUMBERS, TOGGLES, wm_status
 from unified_services.runtime_config import PLATFORMS, platform_key
@@ -160,42 +160,62 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
         txt = (ui.head("⚙️", "Settings") + "\n"
                f"🎯 Target channel: <b>{html.escape(str(t['title']))}</b> <code>{t['id']}</code>\n\n"
                + ui.hint("Changes apply to the next post and are saved."))
-        return txt, [[B("🎯 Change target channel", b"m:tg")], [B("🔀 Channel per platform", b"m:pl")], *sw_rows(SET_SW, c),
+        return txt, [[B("🎯 Where posts go (channel / group / topic)", b"m:pl")], *sw_rows(SET_SW, c),
                      *num_row("MAX_COMMENTS", "💬 Max comments", c), MAIN]
 
-    async def s_target():
-        chans = await rt().list_channels()
-        cur = rt().target_info()["id"]
-        rows = [[B(("✅ " if ch["id"] == cur else "") + ch["name"][:40], f"m:tp:{i}".encode())]
-                for i, ch in enumerate(chans[:20])]
-        txt = (ui.head("🎯", "Choose the target channel") + "\n"
-               + ui.hint("The account must be an admin with “Post messages”."))
-        if not chans:
-            txt += "\n\n" + ui.hint("No channel list available — enter it by hand.")
-        return txt, rows + [[B("✏️ Enter id / @username / link", b"m:ask:TARGET")], ui.nav_row(b"m:set")]
+    # ---- where posts go: one screen for the default, every platform and the URL rules
+    picks: dict[int, dict] = {}  # admin id -> the destination being chosen
+    PICK_PAGE = 8
+    ICON = {"channel": "📢", "group": "👥", "forum": "🧵"}
 
-    def s_platforms():
-        own = rt().route_titles()
-        rows = [[B(f"{name} → {own.get(key, 'main')}"[:60], f"m:plp:{key}".encode())]
-                for key, name in PLATFORMS.items()]
-        txt = (ui.head("🔀", "Channel per platform") + "\n"
-               + ui.hint("Downloads of each platform can go to their own channel. “main” = the target channel."))
-        urls = rt().url_route_titles()
-        if urls:
-            txt += "\n" + "\n".join(f"• <code>{html.escape(r)}</code> → {html.escape(t)}" for r, t in urls.items())
-            rows += [[B(f"🗑 {r}"[:60], f"m:urd:{i}".encode())] for i, r in enumerate(urls)]
-        rows.append([B("➕ Add URL rule", b"m:ura")])
+    def s_targets():
+        own, urls = rt().route_titles(), rt().url_route_titles()
+        default = str(rt().target_info()["title"])
+        lines = [f"⭐ <b>Default</b> → {html.escape(default)}"]
+        lines += [f"• <b>{PLATFORMS[k]}</b> → {html.escape(v)}" for k, v in own.items()]
+        lines += [f"🔗 <code>{html.escape(r)}</code> → {html.escape(v)}" for r, v in urls.items()]
+        txt = (ui.head("🎯", "Where posts go") + "\n" + "\n".join(lines) + "\n\n"
+               + ui.hint("Tap a platform to choose its channel or group. Everything else goes to Default."))
+        keys = [B(("✅ " if k in own else "") + name, f"m:plp:{k}".encode()) for k, name in PLATFORMS.items()]
+        rows = [[B("⭐ Change Default", b"m:tg")]] + [keys[i:i + 2] for i in range(0, len(keys), 2)]
+        rows += [[B(f"✏️ {r}"[:60], f"m:urp:{i}".encode())] for i, r in enumerate(urls)]
+        rows.append([B("➕ Rule for one page / user (URL)", b"m:ura")])
         return txt, rows + [ui.nav_row(b"m:set")]
 
-    async def s_platform(key: str):
-        chans = await rt().list_channels()
-        cur = rt().saved_routes.get(key)
-        rows = [[B(("✅ " if ch["id"] == cur else "") + ch["name"][:40], f"m:pls:{key}:{ch['id']}".encode())]
-                for ch in chans[:20]]
-        txt = (ui.head("🔀", PLATFORMS[key]) + "\n" + ui.hint("Choose where these downloads are posted."))
-        return txt, rows + [[B("✏️ Enter id / @username / link", f"m:pla:{key}".encode())],
-                            [B(("✅ " if cur is None else "") + "🎯 Main channel", f"m:plr:{key}".encode())],
-                            ui.nav_row(b"m:pl")]
+    def pick_name(st: dict) -> str:
+        if st["kind"] == "p":
+            return PLATFORMS[st["key"]]
+        return st["key"] if st["kind"] == "u" else "Default (target channel)"
+
+    def s_pick(st: dict):
+        chats, page = st["chats"], st["page"]
+        rows = [[B(f"{ICON[ch['kind']]} {ch['name']}"[:60], f"m:dp:{i}".encode())]
+                for i, ch in list(enumerate(chats))[page * PICK_PAGE:(page + 1) * PICK_PAGE]]
+        nav = []
+        if page:
+            nav.append(B("⬅️ Previous", f"m:dpg:{page - 1}".encode()))
+        if (page + 1) * PICK_PAGE < len(chats):
+            nav.append(B("Next ➡️", f"m:dpg:{page + 1}".encode()))
+        if nav:
+            rows.append(nav)
+        rows.append([B("⌨️ Type an ID / @username instead", b"m:did")])
+        if st["kind"] != "d":
+            rows.append([B("🗑 Remove (use Default)", b"m:dx")])
+        txt = (ui.head("🎯", html.escape(pick_name(st))) + "\n"
+               + ui.hint("Where should these posts go? 📢 channel · 👥 group · 🧵 group with topics"))
+        if not chats:
+            txt += "\n\n" + ui.hint("No chat list available, type the ID instead.")
+        return txt, rows + [ui.nav_row(b"m:pl")]
+
+    async def start_pick(event, kind: str, key: str = ""):
+        st = picks[event.sender_id] = {"kind": kind, "key": key, "chats": await rt().list_chats(), "page": 0}
+        return await put(event, s_pick(st))
+
+    async def apply_pick(st: dict, dest) -> str:
+        if st["kind"] == "d":
+            return await rt().set_target(dest)
+        setter = rt().set_route if st["kind"] == "p" else rt().set_url_route
+        return await setter(st["key"], dest)
 
     async def s_translation():
         tr = app.pipeline.translator
@@ -779,7 +799,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             await event.respond(text, buttons=rows)
 
     app._wm_screen = s_wm  # used by /wm (plain) in control_bot
-    SCREENS = {b"m:pl": s_platforms, b"m:wm": s_wm, b"m:set": s_settings, b"m:fw": s_forward, b"m:bn": s_bans, b"m:rp": s_replaces, b"m:xr": s_fr}
+    SCREENS = {b"m:pl": s_targets, b"m:wm": s_wm, b"m:set": s_settings, b"m:fw": s_forward, b"m:bn": s_bans, b"m:rp": s_replaces, b"m:xr": s_fr}
 
     # ------------------------------------------------------------------ main-menu buttons
     @bot.on(events.CallbackQuery(data=lambda d: d.startswith(b"m:")))
@@ -820,28 +840,53 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             if a == "ask":
                 return await ask(event, p[2], PROMPTS[p[2]], BACKS[p[2]])
             if a == "pl":
-                return await put(event, s_platforms())
-            if a == "ura":
-                return await ask(event, "URLROUTE", ui.head("🔗", "URL rule", "Send <code>URL destination</code>, e.g. "
-                                 "<code>x.com/NASA @group/119</code>"), b"m:pl")
-            if a == "urd":
-                rules = list(rt().url_route_titles())
-                if int(p[2]) < len(rules):
-                    await rt().set_url_route(rules[int(p[2])], None)
-                return await put(event, s_platforms())
+                return await put(event, s_targets())
             if a == "plp":
-                return await put(event, s_platform(platform_key(p[2])))
-            if a in ("pls", "plr"):
+                return await start_pick(event, "p", platform_key(p[2]))
+            if a == "urp":
+                rules = list(rt().url_route_titles())
+                if int(p[2]) >= len(rules):
+                    return await put(event, s_targets())
+                return await start_pick(event, "u", rules[int(p[2])])
+            if a == "ura":
+                return await ask(event, "URLROUTE", ui.head("🔗", "Rule for one page / user",
+                                 "Send only the link, e.g. <code>x.com/NASA</code> or <code>reddit.com/r/pics</code>. "
+                                 "You choose the destination next."), b"m:pl")
+            if a in ("dpg", "dp", "dt", "did", "dx"):
+                st = picks.get(event.sender_id)
+                if st is None:  # the bot restarted since the list was shown
+                    return await put(event, s_targets())
+                if a == "dpg":
+                    st["page"] = int(p[2])
+                    return await put(event, s_pick(st))
+                if a == "did":
+                    return await ask(event, "DEST", ui.head("⌨️", html.escape(pick_name(st)), "Send the "
+                                     "<code>@username</code>, link or <code>-100…</code> id. For a topic: "
+                                     "<code>id/topic</code>."), b"m:pl", {"pick": st})
+                if a == "dp":
+                    chat = st["chats"][int(p[2])]
+                    st["chat"] = chat["id"]
+                    if chat["kind"] == "forum" and st["kind"] != "d":
+                        topics = await rt().list_topics(chat["id"])
+                        rows = [[B(f"🧵 {title}"[:60], f"m:dt:{tid}".encode())] for tid, title in topics[:40]]
+                        rows.insert(0, [B("💬 General (no topic)", b"m:dt:0")])
+                        txt = ui.head("🧵", html.escape(chat["name"])) + "\n" + ui.hint("Which topic?")
+                        if not topics:
+                            txt += "\n" + ui.hint("Could not read the topics. Go back and type id/topic instead.")
+                        return await put(event, (txt, rows + [ui.nav_row(b"m:pl")]))
+                if a == "dx":
+                    dest = None
+                elif a == "dt" and int(p[2]):
+                    dest = f"{st['chat']}/{p[2]}"
+                else:
+                    dest = str(st["chat"])
                 try:
-                    title = await rt().set_route(p[2], int(p[3]) if a == "pls" else None)
+                    title = await apply_pick(st, dest)
                 except ValueError as exc:
                     return await event.answer(str(exc)[:190], alert=True)
+                picks.pop(event.sender_id, None)
                 await event.answer(f"Saved: {title}"[:190])
-                return await put(event, s_platforms())
-            if a == "pla":
-                key = platform_key(p[2])
-                return await ask(event, "PLROUTE", ui.head("🔀", PLATFORMS[key], "Send the channel <code>@username</code>, "
-                                 "<code>t.me</code> link or <code>-100…</code> id. Forum topic: <code>chat/topic</code>."), b"m:pl", {"platform": key})
+                return await put(event, s_targets())
             if a == "ps":
                 await rt().set_string("WM_POSITION", p[2])
                 return await put(event, s_pos())
@@ -888,12 +933,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 await event.answer("Watermark reset")
                 return await put(event, s_wm())
             if a == "tg":
-                return await put(event, await s_target())
-            if a == "tp":
-                chans = await rt().list_channels()
-                title = await rt().set_target(str(chans[int(p[2])]["id"]))
-                await event.answer(f"Now posting to {title}", alert=True)
-                return await put(event, s_settings())
+                return await start_pick(event, "d")
             if a == "trm":
                 await event.answer(await app.pipeline.translator.set_mode(p[2]))
                 return await put(event, await s_translation())
@@ -1303,14 +1343,13 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 title = await rt().set_target(val)
                 return await home(event, back, ui.ok(f"Now posting to <b>{html.escape(title)}</b>"))
             if kind == "URLROUTE":
-                rule, _, ref = val.partition(" ")
-                if not ref.strip():
-                    return await home(event, back, "❌ Send both: URL and destination")
-                title = await rt().set_url_route(rule, ref.strip())
-                return await home(event, back, ui.ok(f"{html.escape(rule)} → <b>{html.escape(title)}</b>"))
-            if kind == "PLROUTE":
-                title = await rt().set_route(st["platform"], val)
-                return await home(event, back, ui.ok(f"{PLATFORMS[st['platform']]} → <b>{html.escape(title)}</b>"))
+                rule = url_rule(val)
+                st = picks[event.sender_id] = {"kind": "u", "key": rule, "chats": await rt().list_chats(), "page": 0}
+                txt, rows = s_pick(st)
+                return await event.respond(txt, buttons=rows, parse_mode="html")
+            if kind == "DEST":
+                title = await apply_pick(st["pick"], val)
+                return await home(event, back, ui.ok(f"Saved: <b>{html.escape(title)}</b>"))
             if kind == "BAN":
                 ans = await fwd()._cmd_fwd("ban " + event.raw_text)
                 return await home(event, back, ans.split("\n")[0])
