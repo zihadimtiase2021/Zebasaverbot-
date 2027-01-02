@@ -225,6 +225,8 @@ caption exactly as written (the scraped caption and AI translation are skipped f
 - Keep `.env`, `data/*.session`, `cookies.txt` and `accounts.db` private (they are git/docker-ignored).
   If an old backup was ever shared, rotate the bot token and terminate the old session in Telegram settings.
 - YouTube may require a JS runtime (Node ≥ 20 or Deno) for yt-dlp; install it if YouTube downloads fail.
+- A channel per platform: control bot → Settings → 🔀 Channel per platform, or `.route reddit @channel` /
+  `.route reddit off`. Platforms without one use the main target channel; `.dlauto` chats still receive their own posts.
 - Any other website: `.dl <url>` finds the video on the page, including HLS / DASH streams. DRM-protected and live
   streams are not supported. The bot first lists the qualities with their size, in the chat where you sent the link (your control bot's chat works
   too, with or without `.dl`); tap a button to choose (outside the control bot's chat this needs inline mode: @BotFather

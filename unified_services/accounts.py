@@ -293,6 +293,7 @@ class AccountManager:
                   me_id=me.id, ignored_chats=ignored)
         holder["app"] = app
         runtime.bind(app)
+        await runtime.load_routes()
         app.runtime = runtime
         forwarder = Forwarder(client, pipeline, me_id=me.id, store=runtime)
         inst = Instance(me_id=me.id, name=name, username=username, phone=phone, session=key, client=client,

@@ -163,6 +163,7 @@ async def main() -> int:
                   me_id=me.id, ignored_chats=ignored)
         holder["app"] = app
         runtime.bind(app)
+        await runtime.load_routes()
         app.runtime = runtime
 
         register_userbot_handlers(app)

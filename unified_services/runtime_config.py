@@ -75,6 +75,23 @@ STRINGS = {"WM_TEXT": _v_text, "WM_FONT": _v_font, "WM_TEXT_COLOR": _v_color, "W
            "WM_POSITION": _v_pos}
 
 
+# platform (as returned by platform_of) -> name shown in the settings
+PLATFORMS = {
+    "twitter": "X / Twitter", "reddit": "Reddit", "xhamster": "xHamster", "youtube": "YouTube",
+    "instagram": "Instagram", "facebook": "Facebook", "tiktok": "TikTok", "pinterest": "Pinterest",
+    "threads": "Threads", "telegram": "Telegram links", "generic": "Other websites",
+}
+_PLATFORM_ALIASES = {"x": "twitter", "other": "generic"}
+
+
+def platform_key(name: str) -> str:
+    key = name.strip().lower()
+    key = _PLATFORM_ALIASES.get(key, key)
+    if key not in PLATFORMS:
+        raise ValueError("unknown platform - use one of: " + ", ".join(PLATFORMS))
+    return key
+
+
 def _clamp(v: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, v))
 
@@ -243,8 +260,8 @@ class RuntimeConfig:
         self._chan_cache = (time.time(), out)
         return out
 
-    async def set_target(self, raw) -> str:
-        """Switch the channel media is posted to. Returns its title. Raises ValueError with a readable reason."""
+    async def _channel(self, raw):
+        """The chat behind an id / @username / link, checked for posting rights. Raises ValueError."""
         if self.app is None:
             raise ValueError("the bot is still starting")
         from telethon import utils
@@ -266,6 +283,13 @@ class RuntimeConfig:
                 raise
             except Exception as exc:  # could not verify: let the first post tell
                 log.warning("permission check skipped: %s", exc)
+        return ent
+
+    async def set_target(self, raw) -> str:
+        """Switch the channel media is posted to. Returns its title. Raises ValueError with a readable reason."""
+        from telethon import utils
+
+        ent = await self._channel(raw)
         new_id = utils.get_peer_id(ent)
         pipe, ignored = self.app.pipeline, self.app.ignored_chats
         for old in (pipe.target, pipe.comment_chat):
@@ -277,6 +301,7 @@ class RuntimeConfig:
         pipe.target = ent
         pipe.comment_chat = None  # the old discussion group does not belong to the new channel
         ignored.add(new_id)
+        ignored.update(utils.get_peer_id(e) for e in pipe.platform_targets.values())
         self.cfg.TARGET_CHANNEL = new_id
         self.cfg.COMMENT_CHAT = 0
         self.saved["TARGET_CHANNEL"] = new_id
@@ -284,6 +309,57 @@ class RuntimeConfig:
         await self.save()
         log.info("target channel switched to %s (%s)", _title(ent), new_id)
         return _title(ent)
+
+    # ------------------------------------------------------------------ a channel per platform
+    @property
+    def saved_routes(self) -> dict[str, int]:
+        v = self.saved.get("ROUTES")
+        if not isinstance(v, dict):
+            return {}
+        return {k: c for k, c in v.items() if k in PLATFORMS and isinstance(c, int) and c}
+
+    async def load_routes(self) -> None:
+        """At start-up: look up the saved per-platform channels (after bind)."""
+        from unified_core.tg import resolve_peer
+
+        for platform, chat in self.saved_routes.items():
+            try:
+                ent = await resolve_peer(self.userbot, chat)
+            except Exception as exc:
+                log.warning("%s channel %s unavailable, using the main channel: %s", platform, chat, exc)
+                continue
+            self.app.pipeline.platform_targets[platform] = ent
+            self.app.ignored_chats.add(chat)
+
+    async def set_route(self, platform: str, raw) -> str:
+        """Post this platform's downloads into its own channel; raw=None goes back to the main one."""
+        from telethon import utils
+
+        platform = platform_key(platform)
+        if self.app is None:
+            raise ValueError("the bot is still starting")
+        ent = None if raw is None else await self._channel(raw)
+        pipe, ignored = self.app.pipeline, self.app.ignored_chats
+        routes = self.saved_routes
+        old = routes.pop(platform, None)
+        pipe.platform_targets.pop(platform, None)
+        if ent is not None:
+            routes[platform] = utils.get_peer_id(ent)
+            pipe.platform_targets[platform] = ent
+            ignored.add(routes[platform])
+        in_use = {utils.get_peer_id(e) for e in (pipe.target, pipe.comment_chat, *pipe.platform_targets.values())
+                  if e is not None}
+        if old is not None and old not in in_use:
+            ignored.discard(old)
+        self.saved["ROUTES"] = routes
+        await self.save()
+        return _title(ent) if ent is not None else "the main channel"
+
+    def route_titles(self) -> dict[str, str]:
+        """platform -> channel name, only for platforms that have their own."""
+        live = self.app.pipeline.platform_targets if self.app else {}
+        return {p: _title(live[p]) if p in live else f"unavailable ({c}), using main"
+                for p, c in self.saved_routes.items()}
 
     # ------------------------------------------------------------------ read-outs
     def target_info(self) -> dict:
@@ -306,6 +382,8 @@ def summary(rt: RuntimeConfig) -> str:
     s = rt.snapshot()
     t = s["target"]
     lines = ["\u2699\ufe0f <b>Zeba settings</b>", f"\U0001f3af Target: <b>{html.escape(str(t['title']))}</b> <code>{t['id']}</code>"]
+    for platform, title in rt.route_titles().items():
+        lines.append(f"\U0001f500 {PLATFORMS[platform]} \u2192 <b>{html.escape(str(title))}</b>")
     for key, (label, _) in TOGGLES.items():
         lines.append(f"\u2022 {label}: <b>{_onoff(s['toggles'][key])}</b>")
     lines.append(f"\u2022 Max comments: <b>{s['numbers']['MAX_COMMENTS']}</b>")
@@ -339,6 +417,21 @@ async def handle_command(rt: RuntimeConfig, cmd: str) -> str:
             return f"\u274c {html.escape(str(exc))}"
         return (f"\u2705 Now posting to <b>{html.escape(title)}</b>. Saved \u2014 no redeploy needed.\n"
                 "<i>Comments need a linked discussion group on that channel.</i>")
+    if name == ".route":
+        if not arg:
+            own = rt.route_titles()
+            rows = [f"\u2022 <code>{p}</code> \u2192 <b>{html.escape(str(own.get(p, 'main channel')))}</b>" for p in PLATFORMS]
+            return ("\U0001f500 <b>Channel per platform</b>\n" + "\n".join(rows)
+                    + "\n\n<code>.route reddit @channel</code> \u00b7 <code>.route reddit off</code>")
+        platform, _, ref = arg.partition(" ")
+        ref = ref.strip()
+        try:
+            if not ref:
+                raise ValueError("use .route <platform> <@channel | id | off>")
+            title = await rt.set_route(platform, None if ref.lower() == "off" else ref)
+        except ValueError as exc:
+            return f"\u274c {html.escape(str(exc))}"
+        return f"\u2705 {PLATFORMS[platform_key(platform)]} \u2192 <b>{html.escape(title)}</b> (saved)"
     if name == ".wm":
         return await wm_command(rt, arg)
     if name in (".source", ".comments"):

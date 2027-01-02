@@ -12,7 +12,7 @@ from telethon import TelegramClient, errors, types
 from unified_core.cleanup import dir_size, safe_rmtree
 from unified_core.config import settings
 from unified_core.database import db
-from unified_core.utils import NOTIFY_MARK, esc, flood_seconds, human_size, normalize_url, short_error
+from unified_core.utils import NOTIFY_MARK, esc, flood_seconds, human_size, normalize_url, short_error, platform_of
 from unified_services import watermark
 from unified_services.captions import build_caption
 from unified_services.downloader import fetch_post
@@ -90,6 +90,7 @@ class Pipeline:
         self.userbot = userbot
         self.target = target
         self.comment_chat = comment_chat
+        self.platform_targets: dict = {}  # platform -> its own channel (settings); others use `target`
         self.translator = translator
         self.caption_limit = 2048 if premium else 1024
         mib = settings.MAX_FILE_MB or (4000 if premium else 2000)
@@ -219,6 +220,9 @@ class Pipeline:
 
             job.step = "Uploading to channel"
             route = (self.target, self.comment_chat)  # the channel can be switched at runtime: pin it for this post
+            own = self.platform_targets.get(platform_of(job.url))
+            if own is not None:
+                route = (own, None)
             async with self._upload_sem:
                 sent = await self._upload(files, caption, dest if dest is not None else route[0])
             link = self._message_link(sent[0], route[0]) if dest is None else ""

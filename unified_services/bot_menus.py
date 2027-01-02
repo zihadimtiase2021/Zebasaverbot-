@@ -21,6 +21,7 @@ from telethon import Button, errors, events
 from unified_core.utils import short_error
 from unified_services import ui, watermark
 from unified_services.runtime_config import NUMBERS, TOGGLES, wm_status
+from unified_services.runtime_config import PLATFORMS, platform_key
 
 log = logging.getLogger("zeba.menus")
 B = Button.inline
@@ -159,7 +160,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
         txt = (ui.head("⚙️", "Settings") + "\n"
                f"🎯 Target channel: <b>{html.escape(str(t['title']))}</b> <code>{t['id']}</code>\n\n"
                + ui.hint("Changes apply to the next post and are saved."))
-        return txt, [[B("🎯 Change target channel", b"m:tg")], *sw_rows(SET_SW, c),
+        return txt, [[B("🎯 Change target channel", b"m:tg")], [B("🔀 Channel per platform", b"m:pl")], *sw_rows(SET_SW, c),
                      *num_row("MAX_COMMENTS", "💬 Max comments", c), MAIN]
 
     async def s_target():
@@ -172,6 +173,24 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
         if not chans:
             txt += "\n\n" + ui.hint("No channel list available — enter it by hand.")
         return txt, rows + [[B("✏️ Enter id / @username / link", b"m:ask:TARGET")], ui.nav_row(b"m:set")]
+
+    def s_platforms():
+        own = rt().route_titles()
+        rows = [[B(f"{name} → {own.get(key, 'main')}"[:60], f"m:plp:{key}".encode())]
+                for key, name in PLATFORMS.items()]
+        txt = (ui.head("🔀", "Channel per platform") + "\n"
+               + ui.hint("Downloads of each platform can go to their own channel. “main” = the target channel."))
+        return txt, rows + [ui.nav_row(b"m:set")]
+
+    async def s_platform(key: str):
+        chans = await rt().list_channels()
+        cur = rt().saved_routes.get(key)
+        rows = [[B(("✅ " if ch["id"] == cur else "") + ch["name"][:40], f"m:pls:{key}:{ch['id']}".encode())]
+                for ch in chans[:20]]
+        txt = (ui.head("🔀", PLATFORMS[key]) + "\n" + ui.hint("Choose where these downloads are posted."))
+        return txt, rows + [[B("✏️ Enter id / @username / link", f"m:pla:{key}".encode())],
+                            [B(("✅ " if cur is None else "") + "🎯 Main channel", f"m:plr:{key}".encode())],
+                            ui.nav_row(b"m:pl")]
 
     async def s_translation():
         tr = app.pipeline.translator
@@ -755,7 +774,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             await event.respond(text, buttons=rows)
 
     app._wm_screen = s_wm  # used by /wm (plain) in control_bot
-    SCREENS = {b"m:wm": s_wm, b"m:set": s_settings, b"m:fw": s_forward, b"m:bn": s_bans, b"m:rp": s_replaces, b"m:xr": s_fr}
+    SCREENS = {b"m:pl": s_platforms, b"m:wm": s_wm, b"m:set": s_settings, b"m:fw": s_forward, b"m:bn": s_bans, b"m:rp": s_replaces, b"m:xr": s_fr}
 
     # ------------------------------------------------------------------ main-menu buttons
     @bot.on(events.CallbackQuery(data=lambda d: d.startswith(b"m:")))
@@ -795,6 +814,21 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 return await put(event, s_color(p[2]))
             if a == "ask":
                 return await ask(event, p[2], PROMPTS[p[2]], BACKS[p[2]])
+            if a == "pl":
+                return await put(event, s_platforms())
+            if a == "plp":
+                return await put(event, s_platform(platform_key(p[2])))
+            if a in ("pls", "plr"):
+                try:
+                    title = await rt().set_route(p[2], int(p[3]) if a == "pls" else None)
+                except ValueError as exc:
+                    return await event.answer(str(exc)[:190], alert=True)
+                await event.answer(f"Saved: {title}"[:190])
+                return await put(event, s_platforms())
+            if a == "pla":
+                key = platform_key(p[2])
+                return await ask(event, "PLROUTE", ui.head("🔀", PLATFORMS[key], "Send the channel <code>@username</code>, "
+                                 "<code>t.me</code> link or <code>-100…</code> id."), b"m:pl", {"platform": key})
             if a == "ps":
                 await rt().set_string("WM_POSITION", p[2])
                 return await put(event, s_pos())
@@ -1255,6 +1289,9 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             if kind == "TARGET":
                 title = await rt().set_target(val)
                 return await home(event, back, ui.ok(f"Now posting to <b>{html.escape(title)}</b>"))
+            if kind == "PLROUTE":
+                title = await rt().set_route(st["platform"], val)
+                return await home(event, back, ui.ok(f"{PLATFORMS[st['platform']]} → <b>{html.escape(title)}</b>"))
             if kind == "BAN":
                 ans = await fwd()._cmd_fwd("ban " + event.raw_text)
                 return await home(event, back, ans.split("\n")[0])

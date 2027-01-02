@@ -448,7 +448,7 @@ def register_userbot_handlers(app: App) -> None:
                 return await reply(event, "🤖 <b>Translation</b>\n" + esc(await tr.describe()))
             except Exception as exc:
                 return await reply(event, ui.fail("Failed", short_error(exc)))
-        if head in (".settings", ".target", ".source", ".comments") and app.runtime is not None:
+        if head in (".settings", ".target", ".route", ".source", ".comments") and app.runtime is not None:
             from unified_services.runtime_config import handle_command
 
             try:
