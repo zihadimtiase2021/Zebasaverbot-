@@ -17,7 +17,7 @@ import json
 import logging
 import time
 
-from unified_core.utils import NOTIFY_MARK, flood_seconds
+from unified_core.utils import NOTIFY_MARK, flood_seconds, url_rule
 
 log = logging.getLogger("zeba.runtime")
 
@@ -301,7 +301,7 @@ class RuntimeConfig:
         pipe.target = ent
         pipe.comment_chat = None  # the old discussion group does not belong to the new channel
         ignored.add(new_id)
-        ignored.update(utils.get_peer_id(e) for e in pipe.platform_targets.values())
+        ignored.update(self._route_ids())
         self.cfg.TARGET_CHANNEL = new_id
         self.cfg.COMMENT_CHAT = 0
         self.saved["TARGET_CHANNEL"] = new_id
@@ -309,6 +309,26 @@ class RuntimeConfig:
         await self.save()
         log.info("target channel switched to %s (%s)", _title(ent), new_id)
         return _title(ent)
+
+    def _route_ids(self) -> set[int]:
+        from telethon import utils
+
+        pipe = self.app.pipeline
+        ents = [pipe.target, pipe.comment_chat, *pipe.platform_targets.values(),
+                *(e for e, _ in getattr(pipe, "url_targets", {}).values())]
+        return {utils.get_peer_id(e) for e in ents if e is not None}
+
+    async def _destination(self, raw) -> tuple:
+        """``chat`` or ``chat/topic`` -> (entity, topic id, 0 = no topic)."""
+        from unified_core.tg import parse_chat_topic
+
+        chat, topic = raw, 0
+        if "/" in str(raw):  # chat/topic or a link; anything else goes to _channel as typed
+            chat, topic = parse_chat_topic(str(raw))
+        ent = await self._channel(str(chat))
+        if topic and not getattr(ent, "forum", False):
+            raise ValueError(f"{_title(ent)} has no topics (it is not a forum group)")
+        return ent, topic
 
     # ------------------------------------------------------------------ a channel per platform
     @property
@@ -329,6 +349,16 @@ class RuntimeConfig:
                 log.warning("%s channel %s unavailable, using the main channel: %s", platform, chat, exc)
                 continue
             self.app.pipeline.platform_targets[platform] = ent
+            if self._saved_dict("ROUTE_TOPICS").get(platform):
+                self.app.pipeline.platform_topics[platform] = self._saved_dict("ROUTE_TOPICS")[platform]
+            self.app.ignored_chats.add(chat)
+        for rule, (chat, topic) in self.saved_url_routes.items():
+            try:
+                ent = await resolve_peer(self.userbot, chat)
+            except Exception as exc:
+                log.warning("%s channel %s unavailable, rule skipped: %s", rule, chat, exc)
+                continue
+            self.app.pipeline.url_targets[rule] = (ent, topic)
             self.app.ignored_chats.add(chat)
 
     async def set_route(self, platform: str, raw) -> str:
@@ -338,27 +368,75 @@ class RuntimeConfig:
         platform = platform_key(platform)
         if self.app is None:
             raise ValueError("the bot is still starting")
-        ent = None if raw is None else await self._channel(raw)
+        ent, topic = (None, 0) if raw is None else await self._destination(raw)
         pipe, ignored = self.app.pipeline, self.app.ignored_chats
         routes = self.saved_routes
         old = routes.pop(platform, None)
         pipe.platform_targets.pop(platform, None)
+        topics = self._saved_dict("ROUTE_TOPICS")
+        topics.pop(platform, None)
+        getattr(pipe, "platform_topics", {}).pop(platform, None)
+        if topic:
+            topics[platform] = pipe.platform_topics[platform] = topic
         if ent is not None:
             routes[platform] = utils.get_peer_id(ent)
             pipe.platform_targets[platform] = ent
             ignored.add(routes[platform])
-        in_use = {utils.get_peer_id(e) for e in (pipe.target, pipe.comment_chat, *pipe.platform_targets.values())
-                  if e is not None}
-        if old is not None and old not in in_use:
+        if old is not None and old not in self._route_ids():
             ignored.discard(old)
         self.saved["ROUTES"] = routes
+        self.saved["ROUTE_TOPICS"] = topics
         await self.save()
-        return _title(ent) if ent is not None else "the main channel"
+        if ent is None:
+            return "the main channel"
+        return _title(ent) + (f" ▸ topic {topic}" if topic else "")
+
+    def _saved_dict(self, key: str) -> dict:
+        v = self.saved.get(key)
+        return dict(v) if isinstance(v, dict) else {}
+
+    @property
+    def saved_url_routes(self) -> dict[str, list]:
+        return {k: v for k, v in self._saved_dict("URL_ROUTES").items()
+                if isinstance(v, list) and len(v) == 2 and all(isinstance(x, int) for x in v) and v[0]}
+
+    async def set_url_route(self, rule: str, raw) -> str:
+        """Links under `rule` go to their own chat / topic; raw=None removes the rule."""
+        from telethon import utils
+
+        rule = url_rule(rule)
+        if self.app is None:
+            raise ValueError("the bot is still starting")
+        routes = self.saved_url_routes
+        if raw is None and rule not in routes:
+            raise ValueError(f"there is no rule for {rule}")
+        ent, topic = (None, 0) if raw is None else await self._destination(raw)
+        pipe, ignored = self.app.pipeline, self.app.ignored_chats
+        old = routes.pop(rule, None)
+        pipe.url_targets.pop(rule, None)
+        if ent is not None:
+            routes[rule] = [utils.get_peer_id(ent), topic]
+            pipe.url_targets[rule] = (ent, topic)
+            ignored.add(routes[rule][0])
+        if old is not None and old[0] not in self._route_ids():
+            ignored.discard(old[0])
+        self.saved["URL_ROUTES"] = routes
+        await self.save()
+        if ent is None:
+            return "removed"
+        return _title(ent) + (f" ▸ topic {topic}" if topic else "")
+
+    def url_route_titles(self) -> dict[str, str]:
+        live = getattr(self.app.pipeline, "url_targets", {}) if self.app else {}
+        return {r: (_title(live[r][0]) if r in live else f"unavailable ({c}), not used")
+                   + (f" ▸ topic {t}" if t else "") for r, (c, t) in self.saved_url_routes.items()}
 
     def route_titles(self) -> dict[str, str]:
         """platform -> channel name, only for platforms that have their own."""
         live = self.app.pipeline.platform_targets if self.app else {}
-        return {p: _title(live[p]) if p in live else f"unavailable ({c}), using main"
+        topics = self._saved_dict("ROUTE_TOPICS")
+        return {p: (_title(live[p]) if p in live else f"unavailable ({c}), using main")
+                   + (f" ▸ topic {topics[p]}" if topics.get(p) else "")
                 for p, c in self.saved_routes.items()}
 
     # ------------------------------------------------------------------ read-outs
@@ -421,17 +499,23 @@ async def handle_command(rt: RuntimeConfig, cmd: str) -> str:
         if not arg:
             own = rt.route_titles()
             rows = [f"\u2022 <code>{p}</code> \u2192 <b>{html.escape(str(own.get(p, 'main channel')))}</b>" for p in PLATFORMS]
-            return ("\U0001f500 <b>Channel per platform</b>\n" + "\n".join(rows)
+            rows += [f"\u2022 <code>{html.escape(r)}</code> \u2192 <b>{html.escape(t)}</b>"
+                     for r, t in rt.url_route_titles().items()]
+            return ("\U0001f500 <b>Channel per platform / URL</b>\n" + "\n".join(rows)
+                    + "\n<code>.route x.com/NASA @group/119</code> \u00b7 <code>.route x.com/NASA off</code>"
                     + "\n\n<code>.route reddit @channel</code> \u00b7 <code>.route reddit off</code>")
         platform, _, ref = arg.partition(" ")
         ref = ref.strip()
         try:
             if not ref:
-                raise ValueError("use .route <platform> <@channel | id | off>")
-            title = await rt.set_route(platform, None if ref.lower() == "off" else ref)
+                raise ValueError("use .route <platform | url> <@channel | id | chat/topic | off>")
+            dest = None if ref.lower() == "off" else ref
+            is_url = "." in platform or "/" in platform
+            name_shown = url_rule(platform) if is_url else PLATFORMS[platform_key(platform)]
+            title = await (rt.set_url_route if is_url else rt.set_route)(platform, dest)
         except ValueError as exc:
             return f"\u274c {html.escape(str(exc))}"
-        return f"\u2705 {PLATFORMS[platform_key(platform)]} \u2192 <b>{html.escape(title)}</b> (saved)"
+        return f"\u2705 {html.escape(name_shown)} \u2192 <b>{html.escape(title)}</b> (saved)"
     if name == ".wm":
         return await wm_command(rt, arg)
     if name in (".source", ".comments"):

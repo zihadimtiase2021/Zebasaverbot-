@@ -180,6 +180,11 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 for key, name in PLATFORMS.items()]
         txt = (ui.head("🔀", "Channel per platform") + "\n"
                + ui.hint("Downloads of each platform can go to their own channel. “main” = the target channel."))
+        urls = rt().url_route_titles()
+        if urls:
+            txt += "\n" + "\n".join(f"• <code>{html.escape(r)}</code> → {html.escape(t)}" for r, t in urls.items())
+            rows += [[B(f"🗑 {r}"[:60], f"m:urd:{i}".encode())] for i, r in enumerate(urls)]
+        rows.append([B("➕ Add URL rule", b"m:ura")])
         return txt, rows + [ui.nav_row(b"m:set")]
 
     async def s_platform(key: str):
@@ -816,6 +821,14 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
                 return await ask(event, p[2], PROMPTS[p[2]], BACKS[p[2]])
             if a == "pl":
                 return await put(event, s_platforms())
+            if a == "ura":
+                return await ask(event, "URLROUTE", ui.head("🔗", "URL rule", "Send <code>URL destination</code>, e.g. "
+                                 "<code>x.com/NASA @group/119</code>"), b"m:pl")
+            if a == "urd":
+                rules = list(rt().url_route_titles())
+                if int(p[2]) < len(rules):
+                    await rt().set_url_route(rules[int(p[2])], None)
+                return await put(event, s_platforms())
             if a == "plp":
                 return await put(event, s_platform(platform_key(p[2])))
             if a in ("pls", "plr"):
@@ -828,7 +841,7 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             if a == "pla":
                 key = platform_key(p[2])
                 return await ask(event, "PLROUTE", ui.head("🔀", PLATFORMS[key], "Send the channel <code>@username</code>, "
-                                 "<code>t.me</code> link or <code>-100…</code> id."), b"m:pl", {"platform": key})
+                                 "<code>t.me</code> link or <code>-100…</code> id. Forum topic: <code>chat/topic</code>."), b"m:pl", {"platform": key})
             if a == "ps":
                 await rt().set_string("WM_POSITION", p[2])
                 return await put(event, s_pos())
@@ -1289,6 +1302,12 @@ def register_bot_menus(app, bot, is_admin, accounts=None) -> None:
             if kind == "TARGET":
                 title = await rt().set_target(val)
                 return await home(event, back, ui.ok(f"Now posting to <b>{html.escape(title)}</b>"))
+            if kind == "URLROUTE":
+                rule, _, ref = val.partition(" ")
+                if not ref.strip():
+                    return await home(event, back, "❌ Send both: URL and destination")
+                title = await rt().set_url_route(rule, ref.strip())
+                return await home(event, back, ui.ok(f"{html.escape(rule)} → <b>{html.escape(title)}</b>"))
             if kind == "PLROUTE":
                 title = await rt().set_route(st["platform"], val)
                 return await home(event, back, ui.ok(f"{PLATFORMS[st['platform']]} → <b>{html.escape(title)}</b>"))

@@ -225,6 +225,10 @@ caption exactly as written (the scraped caption and AI translation are skipped f
 - Keep `.env`, `data/*.session`, `cookies.txt` and `accounts.db` private (they are git/docker-ignored).
   If an old backup was ever shared, rotate the bot token and terminate the old session in Telegram settings.
 - YouTube may require a JS runtime (Node ≥ 20 or Deno) for yt-dlp; install it if YouTube downloads fail.
+- Forum topics: any `.route` destination can be `chat/topic` (`.route reddit @group/119`), or type
+  `.route reddit here` inside the topic.
+- URL rules: `.route x.com/NASA @group/5`, remove with `.route x.com/NASA off`. The rule is matched against the link
+  you send (domain + start of the path), longest rule first, and wins over the platform route.
 - A channel per platform: control bot → Settings → 🔀 Channel per platform, or `.route reddit @channel` /
   `.route reddit off`. Platforms without one use the main target channel; `.dlauto` chats still receive their own posts.
 - Any other website: `.dl <url>` finds the video on the page, including HLS / DASH streams. DRM-protected and live

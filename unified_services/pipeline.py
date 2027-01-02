@@ -12,7 +12,7 @@ from telethon import TelegramClient, errors, types
 from unified_core.cleanup import dir_size, safe_rmtree
 from unified_core.config import settings
 from unified_core.database import db
-from unified_core.utils import NOTIFY_MARK, esc, flood_seconds, human_size, normalize_url, short_error, platform_of
+from unified_core.utils import NOTIFY_MARK, esc, flood_seconds, human_size, normalize_url, short_error, platform_of, url_matches
 from unified_services import watermark
 from unified_services.captions import build_caption
 from unified_services.downloader import fetch_post
@@ -91,6 +91,8 @@ class Pipeline:
         self.target = target
         self.comment_chat = comment_chat
         self.platform_targets: dict = {}  # platform -> its own channel (settings); others use `target`
+        self.platform_topics: dict = {}  # platform -> forum topic id inside that chat
+        self.url_targets: dict = {}  # URL rule -> (chat, topic); wins over the platform
         self.translator = translator
         self.caption_limit = 2048 if premium else 1024
         mib = settings.MAX_FILE_MB or (4000 if premium else 2000)
@@ -188,6 +190,15 @@ class Pipeline:
             await asyncio.gather(*left, return_exceptions=True)
 
     # ---- internals ----
+    def route_for(self, url: str):
+        """(chat, topic) from the longest matching URL rule, else the platform's route; None = main channel."""
+        rules = [r for r in self.url_targets if url_matches(url, r)]
+        if rules:
+            return self.url_targets[max(rules, key=lambda r: (len(r.partition("/")[0]), len(r)))]
+        platform = platform_of(url)
+        own = self.platform_targets.get(platform)
+        return None if own is None else (own, self.platform_topics.get(platform, 0))
+
     async def _execute(self, job: Job, workdir, key: str) -> JobResult:
         tag = f"#zeba_{uuid.uuid4().hex[:8]}"
         data: PostData | None = None
@@ -220,11 +231,14 @@ class Pipeline:
 
             job.step = "Uploading to channel"
             route = (self.target, self.comment_chat)  # the channel can be switched at runtime: pin it for this post
-            own = self.platform_targets.get(platform_of(job.url))
+            own = self.route_for(job.url)
+            topic = 0
             if own is not None:
-                route = (own, None)
+                route = (own[0], None)
+                if dest is None:
+                    topic = own[1]
             async with self._upload_sem:
-                sent = await self._upload(files, caption, dest if dest is not None else route[0])
+                sent = await self._upload(files, caption, dest if dest is not None else route[0], *([topic] if topic else []))
             link = self._message_link(sent[0], route[0]) if dest is None else ""
 
             # Upload succeeded -> delete the downloaded media right now (comments need no files).
@@ -302,14 +316,15 @@ class Pipeline:
                 await asyncio.sleep(delay)
                 delay *= 2
 
-    async def _send_chunk(self, chunk: list[tuple[str, str]], caption: str | None, dest) -> list:
+    async def _send_chunk(self, chunk: list[tuple[str, str]], caption: str | None, dest, topic: int = 0) -> list:
+        into = {"reply_to": topic} if topic > 1 else {}  # General (1) takes a plain post
         paths = [p for p, _ in chunk]
         target = paths if len(paths) > 1 else paths[0]
 
         async def go():
             return await self.userbot.send_file(
                 dest, target, caption=caption, parse_mode="html",
-                supports_streaming=True, force_document=False, part_size_kb=512,
+                supports_streaming=True, force_document=False, part_size_kb=512, **into,
             )
 
         try:
@@ -324,16 +339,16 @@ class Pipeline:
                 single = await self._retry(
                     lambda p=p, i=i: self.userbot.send_file(
                         dest, p, caption=caption if i == 0 else None,
-                        parse_mode="html", supports_streaming=True, part_size_kb=512,
+                        parse_mode="html", supports_streaming=True, part_size_kb=512, **into,
                     )
                 )
                 out.append(single)
             return out
 
-    async def _upload(self, files: list[tuple[str, str]], caption: str, dest) -> list:
+    async def _upload(self, files: list[tuple[str, str]], caption: str, dest, topic: int = 0) -> list:
         sent: list = []
         for i in range(0, len(files), 10):  # Telegram albums hold max 10 items
-            sent += await self._send_chunk(files[i:i + 10], caption if i == 0 else None, dest)
+            sent += await self._send_chunk(files[i:i + 10], caption if i == 0 else None, dest, topic)
         return sent
 
     def _message_link(self, msg, target=None) -> str:
@@ -354,6 +369,10 @@ class Pipeline:
     async def _comment_sender(self, post_msg, tag: str, route=None):
         """Return an async callable(text) that posts into the post's comment thread."""
         target, comment_chat = route if route is not None else (self.target, self.comment_chat)
+        if getattr(target, "megagroup", False):  # a group has no comment thread: reply to the post (same topic)
+            return lambda t: self.userbot.send_message(
+                target, NOTIFY_MARK + t, reply_to=post_msg.id, parse_mode=None, link_preview=False
+            )
         # Preferred: the channel's linked discussion thread (Telegram "comments").
         from telethon.tl.functions.messages import GetDiscussionMessageRequest
 

@@ -166,6 +166,33 @@ def platform_of(url: str) -> str:
     return "generic"
 
 
+def url_rule(text: str) -> str:
+    """A link or a part of it -> the "host/path" form used by URL routes. Raises ValueError without a domain."""
+    t = (text or "").strip()
+    p = urlsplit(t if "://" in t else "https://" + t)
+    host = (p.hostname or "").lower()
+    for prefix in ("www.", "mobile.", "m."):
+        host = host.removeprefix(prefix)
+    if host == "twitter.com":
+        host = "x.com"
+    if "." not in host:
+        raise ValueError("a URL rule needs a domain, e.g. x.com/NASA")
+    return host + p.path.rstrip("/").lower()
+
+
+def url_matches(url: str, rule: str) -> bool:
+    """True when the link is on the rule's domain (or a subdomain) and under its path (whole segments only)."""
+    try:
+        link = url_rule(url)
+    except ValueError:
+        return False
+    host, _, path = link.partition("/")
+    want_host, _, want_path = rule.partition("/")
+    if host != want_host and not host.endswith("." + want_host):
+        return False
+    return not want_path or path == want_path or path.startswith(want_path + "/")
+
+
 def esc(text: str) -> str:
     return html.escape(text or "", quote=False)
 

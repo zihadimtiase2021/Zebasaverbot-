@@ -452,6 +452,11 @@ def register_userbot_handlers(app: App) -> None:
             from unified_services.runtime_config import handle_command
 
             try:
+                if head == ".route" and cmd.lower().endswith(" here"):
+                    from unified_core.tg import forum_topic_of
+
+                    topic = forum_topic_of(getattr(event, "message", None))
+                    cmd = cmd[:-4] + str(chat_id) + (f"/{topic}" if topic else "")
                 answer = await handle_command(app.runtime, cmd)
             except Exception as exc:
                 answer = ui.fail("Failed", short_error(exc))
